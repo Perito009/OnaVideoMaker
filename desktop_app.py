@@ -1,0 +1,330 @@
+"""Interface Windows native (PySide6) pour OnaVideoMaker."""
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+)
+
+# Doit rester AVANT l'import du pipeline : en mode fenêtré sys.stdout peut être None
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+import main as pipeline  # noqa: E402
+from openai import OpenAI  # noqa: E402
+
+APP_NAME = "OnaVideoMaker"
+SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data: dict) -> None:
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+class _LogStream:
+    """Redirige les print() du pipeline vers l'interface."""
+
+    def __init__(self, emit):
+        self._emit = emit
+
+    def write(self, text: str) -> int:
+        if text.strip():
+            self._emit(text.rstrip())
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Worker(QObject):
+    log = Signal(str)
+    progress = Signal(int)
+    clip_done = Signal(str)
+    finished = Signal(bool, str)
+
+    def __init__(self, video: Path, chat: Path | None, cfg: dict):
+        super().__init__()
+        self.video, self.chat, self.cfg = video, chat, cfg
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def _check(self) -> None:
+        if self._cancel:
+            raise Cancelled()
+
+    def run(self) -> None:
+        old_stdout = sys.stdout
+        sys.stdout = _LogStream(self.log.emit)
+        try:
+            cfg = self.cfg
+            pipeline.client = OpenAI(api_key=cfg["openai_key"])
+            pipeline.GIPHY_API_KEY = cfg["giphy_key"]
+            pipeline.MODEL_NAME = cfg["model"]
+            pipeline.FACECAM_CROP = f"{cfg['cam_w']}:{cfg['cam_h']}:{cfg['cam_x']}:{cfg['cam_y']}"
+
+            self.log.emit("Étape 1/4 : analyse du chat")
+            peaks = pipeline.detect_chat_peaks(self.chat)
+            self.progress.emit(5)
+            self._check()
+
+            self.log.emit("Étape 2/4 : transcription Whisper (peut être long)")
+            words = pipeline.transcribe_video(self.video, cfg["whisper_size"], cfg["device"])
+            self.log.emit(f"{len(words)} mots horodatés.")
+            self.progress.emit(30)
+            self._check()
+
+            self.log.emit("Étape 3/4 : Agent 1 (sélection des moments)")
+            clips = pipeline.run_agent_1(pipeline.format_transcript_for_agent1(words, peaks))
+            self.progress.emit(40)
+            if not clips:
+                self.finished.emit(True, "Aucun clip viral détecté.")
+                return
+
+            self.log.emit(f"Étape 4/4 : montage de {len(clips)} clip(s)")
+            for i, clip in enumerate(clips):
+                self._check()
+                clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
+                title = clip.get("hook_title", clip_id)
+                self.log.emit(f"Montage de {clip_id} : {title}")
+                plan = pipeline.run_agent_2(clip, words, pipeline.get_available_assets())
+                (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
+                    json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+                safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
+                out = pipeline.OUTPUT_DIR / f"{self.video.stem}_{clip_id}_{safe}.mp4"
+                pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out)
+                self.clip_done.emit(str(out))
+                self.progress.emit(40 + int(60 * (i + 1) / len(clips)))
+            self.finished.emit(True, "Terminé !")
+        except Cancelled:
+            self.finished.emit(False, "Traitement annulé.")
+        except Exception as exc:
+            self.log.emit(traceback.format_exc())
+            self.finished.emit(False, f"Erreur : {exc}")
+        finally:
+            sys.stdout = old_stdout
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("OnaVideoMaker — Studio de clipping IA")
+        self.resize(980, 720)
+        self.settings = load_settings()
+        self.thread: QThread | None = None
+        self.worker: Worker | None = None
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QHBoxLayout(root)
+
+        # --- Colonne configuration ---
+        cfg_box = QGroupBox("Configuration")
+        form = QFormLayout(cfg_box)
+        self.openai_key = QLineEdit(self.settings.get("openai_key", os.getenv("OPENAI_API_KEY", "")))
+        self.openai_key.setEchoMode(QLineEdit.Password)
+        self.giphy_key = QLineEdit(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", "")))
+        self.giphy_key.setEchoMode(QLineEdit.Password)
+        self.remember = QCheckBox("Mémoriser les clés sur ce PC")
+        self.remember.setChecked(self.settings.get("remember", False))
+        self.model = QComboBox()
+        self.model.addItems(["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"])
+        self.model.setCurrentText(self.settings.get("model", "gpt-4o-mini"))
+        self.device = QComboBox()
+        self.device.addItems(["auto", "cuda", "cpu"])
+        self.device.setCurrentText(self.settings.get("device", "auto"))
+        self.whisper = QComboBox()
+        self.whisper.addItems(["small", "medium", "large-v3"])
+        self.whisper.setCurrentText(self.settings.get("whisper_size", "medium"))
+        form.addRow("Clé OpenAI *", self.openai_key)
+        form.addRow("Clé Giphy", self.giphy_key)
+        form.addRow("", self.remember)
+        form.addRow("Modèle LLM", self.model)
+        form.addRow("Whisper", self.whisper)
+        form.addRow("Matériel", self.device)
+
+        self.cam = {}
+        for key, label, default, hi in (("cam_w", "Webcam largeur", 360, 1920), ("cam_h", "Webcam hauteur", 270, 1080),
+                                        ("cam_x", "Webcam X", 1540, 1920), ("cam_y", "Webcam Y", 20, 1080)):
+            sb = QSpinBox()
+            sb.setRange(0, hi)
+            sb.setSingleStep(10)
+            sb.setValue(int(self.settings.get(key, default)))
+            self.cam[key] = sb
+            form.addRow(label, sb)
+
+        btn_assets = QPushButton("Ouvrir le dossier des mèmes / SFX")
+        btn_assets.clicked.connect(lambda: self._open(pipeline.MEMES_DIR.parent))
+        form.addRow(btn_assets)
+
+        # --- Colonne principale ---
+        right = QVBoxLayout()
+        self.video_edit = QLineEdit()
+        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov)")
+        b_video = QPushButton("Parcourir…")
+        b_video.clicked.connect(self._pick_video)
+        self.chat_edit = QLineEdit()
+        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel)")
+        b_chat = QPushButton("Parcourir…")
+        b_chat.clicked.connect(self._pick_chat)
+        for edit, btn in ((self.video_edit, b_video), (self.chat_edit, b_chat)):
+            row = QHBoxLayout()
+            row.addWidget(edit)
+            row.addWidget(btn)
+            right.addLayout(row)
+
+        row = QHBoxLayout()
+        self.start_btn = QPushButton("Lancer les agents IA et monter les clips")
+        self.start_btn.clicked.connect(self._start)
+        self.cancel_btn = QPushButton("Annuler")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel)
+        row.addWidget(self.start_btn, 1)
+        row.addWidget(self.cancel_btn)
+        right.addLayout(row)
+
+        self.bar = QProgressBar()
+        right.addWidget(self.bar)
+        self.logs = QPlainTextEdit()
+        self.logs.setReadOnly(True)
+        right.addWidget(self.logs, 2)
+
+        right.addWidget(QLabel("Clips générés (double-clic pour lire) :"))
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda it: self._open(Path(it.data(256))))
+        right.addWidget(self.results, 1)
+        b_out = QPushButton("Ouvrir le dossier de sortie")
+        b_out.clicked.connect(lambda: self._open(pipeline.OUTPUT_DIR))
+        right.addWidget(b_out)
+
+        layout.addWidget(cfg_box, 0)
+        layout.addLayout(right, 1)
+        self._refresh_results()
+
+    @staticmethod
+    def _open(path: Path) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _pick_video(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Choisir une VOD", str(pipeline.INPUT_DIR),
+                                           "Vidéos (*.mp4 *.mkv *.mov);;Tous (*.*)")
+        if f:
+            self.video_edit.setText(f)
+            guess = Path(f).with_suffix(".json")
+            if guess.exists() and not self.chat_edit.text():
+                self.chat_edit.setText(str(guess))
+
+    def _pick_chat(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Choisir le chat", str(pipeline.INPUT_DIR), "JSON (*.json)")
+        if f:
+            self.chat_edit.setText(f)
+
+    def _refresh_results(self) -> None:
+        self.results.clear()
+        for p in sorted(pipeline.OUTPUT_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True):
+            self._add_result(str(p))
+
+    def _add_result(self, path: str) -> None:
+        from PySide6.QtWidgets import QListWidgetItem
+        item = QListWidgetItem(Path(path).name)
+        item.setData(256, path)
+        self.results.insertItem(0, item)
+
+    def _start(self) -> None:
+        video = Path(self.video_edit.text().strip())
+        if not video.is_file():
+            QMessageBox.warning(self, APP_NAME, "Sélectionne une vidéo valide.")
+            return
+        if not self.openai_key.text().strip():
+            QMessageBox.warning(self, APP_NAME, "Renseigne ta clé API OpenAI.")
+            return
+        chat = Path(self.chat_edit.text().strip()) if self.chat_edit.text().strip() else None
+        if chat and not chat.is_file():
+            chat = None
+
+        cfg = {
+            "openai_key": self.openai_key.text().strip(),
+            "giphy_key": self.giphy_key.text().strip(),
+            "model": self.model.currentText(),
+            "device": self.device.currentText(),
+            "whisper_size": self.whisper.currentText(),
+            **{k: sb.value() for k, sb in self.cam.items()},
+        }
+        keep = {k: v for k, v in cfg.items() if k not in ("openai_key", "giphy_key")}
+        keep["remember"] = self.remember.isChecked()
+        if self.remember.isChecked():
+            keep["openai_key"], keep["giphy_key"] = cfg["openai_key"], cfg["giphy_key"]
+        save_settings(keep)
+
+        self.logs.clear()
+        self.bar.setValue(0)
+        self.start_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+
+        self.thread = QThread()
+        self.worker = Worker(video, chat, cfg)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.log.connect(self.logs.appendPlainText)
+        self.worker.progress.connect(self.bar.setValue)
+        self.worker.clip_done.connect(self._add_result)
+        self.worker.finished.connect(self._finished)
+        self.thread.start()
+
+    def _cancel(self) -> None:
+        if self.worker:
+            self.worker.cancel()
+            self.logs.appendPlainText("Annulation demandée (après l'étape en cours)…")
+
+    def _finished(self, ok: bool, msg: str) -> None:
+        self.logs.appendPlainText(msg)
+        if ok:
+            self.bar.setValue(100)
+        self.start_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        if self.thread:
+            self.thread.quit()
+            self.thread.wait()
+        if not ok and not msg.startswith("Traitement annulé"):
+            QMessageBox.critical(self, APP_NAME, msg)
+
+    def closeEvent(self, event) -> None:
+        if self.worker:
+            self.worker.cancel()
+        if self.thread and self.thread.isRunning():
+            self.thread.quit()
+            self.thread.wait(3000)
+        event.accept()
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
