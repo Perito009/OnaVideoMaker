@@ -13,10 +13,11 @@ Studio de clipping IA pour streamers Twitch : à partir d'une VOD (et du chat), 
 - Application Windows native (PySide6), sans Python requis
 
 ## Installation (Windows)
-1. Télécharge `OnaVideoMaker-Windows.zip` depuis la page [Releases](../../releases) (si disponible).
-2. Décompresse, puis lance `OnaVideoMaker.exe`.
+**[Télécharger OnaVideoMaker pour Windows](https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe)** — lance l'installateur téléchargé et suis les étapes. Aucun Python à installer.
 
 Tes fichiers sont stockés dans `Documents\OnaVideoMaker` (`input`, `output`, `work`, `assets`).
+
+Une version portable (à décompresser) est aussi disponible sur la page [Releases](https://github.com/Perito009/OnaVideoMaker/releases).
 
 ### Depuis les sources
 ```powershell
@@ -29,7 +30,7 @@ FFmpeg doit être dans le `PATH` (ou copié dans `bin\ffmpeg.exe`).
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-Produit `dist\OnaVideoMaker\OnaVideoMaker.exe` et un ZIP. Si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe` est aussi généré.
+Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.1`).
 
 ## Utilisation rapide
 Voir le **[guide pas à pas illustré](docs/GUIDE.md)**.
