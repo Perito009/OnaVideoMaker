@@ -1,5 +1,6 @@
 PySide6
 faster-whisper
+av>=11,<19
 openai
 requests
 pyinstaller
