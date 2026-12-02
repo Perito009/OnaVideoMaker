@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal, Qt
 from PySide6.QtGui import QDesktopServices, QPixmap, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
