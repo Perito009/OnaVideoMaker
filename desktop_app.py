@@ -1,11 +1,13 @@
 """Interface Windows native (PySide6) pour OnaVideoMaker."""
 import json
 import os
+import re
 import sys
 import time
 import traceback
 from pathlib import Path
 
+import requests
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -21,10 +23,38 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import main as pipeline  # noqa: E402
-from openai import OpenAI  # noqa: E402
+from llm_providers import PROVIDERS, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
+APP_VERSION = "1.0.3"
+LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
+LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
+
+
+class FileDropEdit(QLineEdit):
+    def __init__(self, extensions: set[str], parent=None):
+        super().__init__(parent)
+        self.extensions = extensions
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:
+        if any(
+            url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in self.extensions
+            for url in event.mimeData().urls()
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        for url in event.mimeData().urls():
+            path = Path(url.toLocalFile()) if url.isLocalFile() else None
+            if path and path.suffix.lower() in self.extensions:
+                self.setText(str(path))
+                event.acceptProposedAction()
+                return
+        event.ignore()
 
 
 def load_settings() -> dict:
@@ -54,6 +84,46 @@ class _LogStream:
         pass
 
 
+class UpdateChecker(QObject):
+    completed = Signal(str, str)
+
+    def run(self) -> None:
+        try:
+            response = requests.get(
+                LATEST_RELEASE_API,
+                headers={"Accept": "application/vnd.github+json", "User-Agent": APP_NAME},
+                timeout=(2, 3),
+            )
+            response.raise_for_status()
+            release = response.json()
+            if not isinstance(release, dict):
+                raise ValueError("Réponse GitHub invalide.")
+            tag = release.get("tag_name")
+            if not isinstance(tag, str) or not tag:
+                raise ValueError("La release GitHub ne contient pas de numéro de version.")
+            self.completed.emit(tag, "")
+        except (requests.RequestException, ValueError) as exc:
+            self.completed.emit("", str(exc))
+
+
+def _version_parts(version: str) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)", version.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _is_newer_version(candidate: str, current: str) -> bool:
+    candidate_parts = _version_parts(candidate)
+    current_parts = _version_parts(current)
+    if candidate_parts is None or current_parts is None:
+        return False
+    width = max(len(candidate_parts), len(current_parts))
+    return candidate_parts + (0,) * (width - len(candidate_parts)) > (
+        current_parts + (0,) * (width - len(current_parts))
+    )
+
+
 class Cancelled(Exception):
     pass
 
@@ -81,9 +151,8 @@ class Worker(QObject):
         sys.stdout = _LogStream(self.log.emit)
         try:
             cfg = self.cfg
-            pipeline.client = OpenAI(api_key=cfg["openai_key"])
+            llm_client = create_client(cfg["provider"], cfg["llm_key"])
             pipeline.GIPHY_API_KEY = cfg["giphy_key"]
-            pipeline.MODEL_NAME = cfg["model"]
             pipeline.FACECAM_CROP = f"{cfg['cam_w']}:{cfg['cam_h']}:{cfg['cam_x']}:{cfg['cam_y']}"
 
             self.log.emit("Étape 1/4 : analyse du chat")
@@ -103,7 +172,10 @@ class Worker(QObject):
             self._check()
 
             self.log.emit("Étape 3/4 : Agent 1 (sélection des moments)")
-            clips = pipeline.run_agent_1(pipeline.format_transcript_for_agent1(words, peaks))
+            clips = pipeline.run_agent_1(
+                pipeline.format_transcript_for_agent1(words, peaks),
+                llm_client=llm_client, model_name=cfg["model"],
+            )
             self.progress.emit(40)
             if not clips:
                 self.finished.emit(True, "Aucun clip viral détecté.")
@@ -115,7 +187,10 @@ class Worker(QObject):
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
                 title = clip.get("hook_title", clip_id)
                 self.log.emit(f"[{i + 1}/{len(clips)}] Préparation du plan de montage : {clip_id} — {title}")
-                plan = pipeline.run_agent_2(clip, words, pipeline.get_available_assets())
+                plan = pipeline.run_agent_2(
+                    clip, words, pipeline.get_available_assets(),
+                    llm_client=llm_client, model_name=cfg["model"],
+                )
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
@@ -142,6 +217,8 @@ class MainWindow(QMainWindow):
         self.settings = load_settings()
         self.thread: QThread | None = None
         self.worker: Worker | None = None
+        self.update_thread: QThread | None = None
+        self.update_worker: UpdateChecker | None = None
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -150,15 +227,27 @@ class MainWindow(QMainWindow):
         # --- Colonne configuration ---
         cfg_box = QGroupBox("Configuration")
         form = QFormLayout(cfg_box)
-        self.openai_key = QLineEdit(self.settings.get("openai_key", os.getenv("OPENAI_API_KEY", "")))
-        self.openai_key.setEchoMode(QLineEdit.Password)
+        saved_provider = self.settings.get("provider", "OpenAI")
+        self._provider = saved_provider if saved_provider in PROVIDERS else "OpenAI"
+        self._llm_keys = dict(self.settings.get("llm_keys", {}))
+        if "openai_key" in self.settings and "OpenAI" not in self._llm_keys:
+            self._llm_keys["OpenAI"] = self.settings["openai_key"]
+        self._llm_models = {self._provider: self.settings.get("model", PROVIDERS[self._provider]["models"][0])}
+        self.provider = QComboBox()
+        self.provider.addItems(list(PROVIDERS))
+        self.provider.setCurrentText(self._provider)
+        self.llm_key = QLineEdit(self._key_for_provider(self._provider))
+        self.llm_key.setEchoMode(QLineEdit.Password)
         self.giphy_key = QLineEdit(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", "")))
         self.giphy_key.setEchoMode(QLineEdit.Password)
         self.remember = QCheckBox("Mémoriser les clés sur ce PC")
         self.remember.setChecked(self.settings.get("remember", False))
         self.model = QComboBox()
-        self.model.addItems(["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"])
-        self.model.setCurrentText(self.settings.get("model", "gpt-4o-mini"))
+        self.model.setEditable(True)
+        self.model.addItems(PROVIDERS[self._provider]["models"])
+        self.model.setCurrentText(self._llm_models[self._provider])
+        self.model.setToolTip("Choisis un modèle proposé ou saisis un identifiant compatible avec le fournisseur.")
+        self.provider.currentTextChanged.connect(self._change_provider)
         self.device = QComboBox()
         self.device.addItems(["auto", "cuda", "cpu"])
         self.device.setCurrentText(self.settings.get("device", "auto"))
@@ -169,7 +258,8 @@ class MainWindow(QMainWindow):
         self.cpu_threads.setRange(1, os.cpu_count() or 1)
         self.cpu_threads.setValue(min(int(self.settings.get("cpu_threads", os.cpu_count() or 1)), os.cpu_count() or 1))
         self.cpu_threads.setToolTip("Nombre de cœurs utilisés pour la transcription CPU.")
-        form.addRow("Clé OpenAI *", self.openai_key)
+        form.addRow("Fournisseur LLM", self.provider)
+        form.addRow("Clé API LLM *", self.llm_key)
         form.addRow("Clé Giphy", self.giphy_key)
         form.addRow("", self.remember)
         form.addRow("Modèle LLM", self.model)
@@ -193,12 +283,13 @@ class MainWindow(QMainWindow):
 
         # --- Colonne principale ---
         right = QVBoxLayout()
-        self.video_edit = QLineEdit()
-        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov)")
+        self.video_edit = FileDropEdit({".mp4", ".mkv", ".mov"})
+        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov) — glisse-dépose ici")
+        self.video_edit.textChanged.connect(self._on_video_path_changed)
         b_video = QPushButton("Parcourir…")
         b_video.clicked.connect(self._pick_video)
-        self.chat_edit = QLineEdit()
-        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel)")
+        self.chat_edit = FileDropEdit({".json"})
+        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel) — glisse-dépose ici")
         b_chat = QPushButton("Parcourir…")
         b_chat.clicked.connect(self._pick_chat)
         for edit, btn in ((self.video_edit, b_video), (self.chat_edit, b_chat)):
@@ -206,6 +297,9 @@ class MainWindow(QMainWindow):
             row.addWidget(edit)
             row.addWidget(btn)
             right.addLayout(row)
+        self.video_info = QLabel("Glisse une vidéo ici ou sélectionne-la pour afficher ses informations.")
+        self.video_info.setObjectName("videoInfo")
+        right.addWidget(self.video_info)
 
         row = QHBoxLayout()
         self.start_btn = QPushButton("Lancer les agents IA et monter les clips")
@@ -220,6 +314,9 @@ class MainWindow(QMainWindow):
         self.progress_title = QLabel("Prêt pour le montage")
         self.progress_title.setObjectName("progressTitle")
         right.addWidget(self.progress_title)
+        self.update_status = QLabel(f"OnaVideoMaker v{APP_VERSION} — vérification des mises à jour…")
+        self.update_status.setObjectName("updateStatus")
+        right.addWidget(self.update_status)
         self.bar = QProgressBar()
         right.addWidget(self.bar)
         self.time_label = QLabel("Durée : 00:00   •   Temps restant : —")
@@ -260,9 +357,53 @@ class MainWindow(QMainWindow):
             QProgressBar::chunk { background: #818cf8; border-radius: 6px; }
             QLabel#progressTitle { color: #c7d2fe; font-size: 15px; font-weight: 600; padding-top: 5px; }
             QLabel#timeLabel { color: #9ca3af; padding-bottom: 4px; }
+            QLabel#updateStatus { color: #9ca3af; font-size: 11px; }
+            QLabel#videoInfo { color: #9ca3af; font-size: 11px; }
             QCheckBox { spacing: 8px; }
         """)
         self._refresh_results()
+        QTimer.singleShot(1200, self._check_for_updates)
+
+    def _key_for_provider(self, provider: str) -> str:
+        return self._llm_keys.get(provider, os.getenv(PROVIDERS[provider]["env_key"], ""))
+
+    def _change_provider(self, provider: str) -> None:
+        self._llm_keys[self._provider] = self.llm_key.text()
+        self._llm_models[self._provider] = self.model.currentText()
+        self._provider = provider
+        self.llm_key.setText(self._key_for_provider(provider))
+        self.model.clear()
+        self.model.addItems(PROVIDERS[provider]["models"])
+        self.model.setCurrentText(self._llm_models.get(provider, PROVIDERS[provider]["models"][0]))
+
+    def _check_for_updates(self) -> None:
+        self.update_thread = QThread(self)
+        self.update_worker = UpdateChecker()
+        self.update_worker.moveToThread(self.update_thread)
+        self.update_thread.started.connect(self.update_worker.run)
+        self.update_worker.completed.connect(self._update_check_completed)
+        self.update_worker.completed.connect(self.update_thread.quit)
+        self.update_worker.completed.connect(self.update_worker.deleteLater)
+        self.update_thread.start()
+
+    def _update_check_completed(self, latest: str, error: str) -> None:
+        if error:
+            self.update_status.setText("Mise à jour non vérifiée (connexion indisponible).")
+            return
+        if _is_newer_version(latest, APP_VERSION):
+            self.update_status.setText(f"Nouvelle version disponible : {latest}")
+            choice = QMessageBox.question(
+                self,
+                f"{APP_NAME} — mise à jour disponible",
+                f"La version {latest} est disponible (version installée : {APP_VERSION}).\n"
+                "Voulez-vous ouvrir le téléchargement de l’installateur ?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if choice == QMessageBox.Yes:
+                QDesktopServices.openUrl(QUrl(LATEST_INSTALLER_URL))
+        else:
+            self.update_status.setText(f"Application à jour — v{APP_VERSION}")
 
     @staticmethod
     def _format_duration(seconds: float) -> str:
@@ -306,9 +447,21 @@ class MainWindow(QMainWindow):
                                            "Vidéos (*.mp4 *.mkv *.mov);;Tous (*.*)")
         if f:
             self.video_edit.setText(f)
-            guess = Path(f).with_suffix(".json")
-            if guess.exists() and not self.chat_edit.text():
-                self.chat_edit.setText(str(guess))
+
+    def _on_video_path_changed(self, value: str) -> None:
+        if not value.strip():
+            self.video_info.setText("Glisse une vidéo ici ou sélectionne-la pour afficher ses informations.")
+            return
+        video = Path(value.strip())
+        try:
+            size_mb = video.stat().st_size / (1024 * 1024)
+        except OSError:
+            self.video_info.setText("Fichier vidéo introuvable.")
+            return
+        self.video_info.setText(f"{video.name}  •  {size_mb:.1f} Mo")
+        guess = video.with_suffix(".json")
+        if guess.is_file() and not self.chat_edit.text().strip():
+            self.chat_edit.setText(str(guess))
 
     def _pick_chat(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choisir le chat", str(pipeline.INPUT_DIR), "JSON (*.json)")
@@ -331,26 +484,31 @@ class MainWindow(QMainWindow):
         if not video.is_file():
             QMessageBox.warning(self, APP_NAME, "Sélectionne une vidéo valide.")
             return
-        if not self.openai_key.text().strip():
-            QMessageBox.warning(self, APP_NAME, "Renseigne ta clé API OpenAI.")
+        if not self.llm_key.text().strip():
+            QMessageBox.warning(self, APP_NAME, f"Renseigne ta clé API {self._provider}.")
+            return
+        if not self.model.currentText().strip():
+            QMessageBox.warning(self, APP_NAME, "Renseigne un modèle LLM.")
             return
         chat = Path(self.chat_edit.text().strip()) if self.chat_edit.text().strip() else None
         if chat and not chat.is_file():
             chat = None
 
         cfg = {
-            "openai_key": self.openai_key.text().strip(),
+            "provider": self._provider,
+            "llm_key": self.llm_key.text().strip(),
             "giphy_key": self.giphy_key.text().strip(),
-            "model": self.model.currentText(),
+            "model": self.model.currentText().strip(),
             "device": self.device.currentText(),
             "whisper_size": self.whisper.currentText(),
             "cpu_threads": self.cpu_threads.value(),
             **{k: sb.value() for k, sb in self.cam.items()},
         }
-        keep = {k: v for k, v in cfg.items() if k not in ("openai_key", "giphy_key")}
+        keep = {k: v for k, v in cfg.items() if k not in ("llm_key", "giphy_key")}
         keep["remember"] = self.remember.isChecked()
         if self.remember.isChecked():
-            keep["openai_key"], keep["giphy_key"] = cfg["openai_key"], cfg["giphy_key"]
+            self._llm_keys[self._provider] = cfg["llm_key"]
+            keep["llm_keys"], keep["giphy_key"] = dict(self._llm_keys), cfg["giphy_key"]
         save_settings(keep)
 
         self.logs.clear()
@@ -397,6 +555,9 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             self.thread.quit()
             self.thread.wait(3000)
+        if self.update_thread and self.update_thread.isRunning():
+            self.update_thread.quit()
+            self.update_thread.wait(6000)
         event.accept()
 
 

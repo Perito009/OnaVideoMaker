@@ -9,9 +9,12 @@ Studio de clipping IA pour streamers Twitch : à partir d'une VOD (et du chat), 
 - **Transcription mot à mot** (faster-whisper, GPU ou CPU)
 - **Agent 1 – Détective** : choisit les extraits viraux (20–55 s)
 - **Agent 2 – Monteur** : jump cuts, zooms, mèmes locaux ou Giphy, SFX
+- Fournisseurs LLM au choix : OpenAI, Groq, Google Gemini et DeepSeek, avec modèle personnalisable
 - Rendu **FFmpeg** 1080×1920 : facecam + gameplay + sous-titres
 - Suivi du temps écoulé et estimation du temps restant pendant le traitement
 - Transcription CPU réglable jusqu'à tous les cœurs disponibles, avec progression détaillée des téléchargements de mèmes
+- Vérification des nouvelles versions au démarrage avec accès direct à l'installateur
+- Import rapide des vidéos et chats par glisser-déposer; taille de la VOD affichée avant le traitement
 - Application Windows native (PySide6), sans Python requis
 
 ## Installation (Windows)
@@ -32,12 +35,12 @@ FFmpeg doit être dans le `PATH` (ou copié dans `bin\ffmpeg.exe`).
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.1`).
+Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.3`).
 
 ## Utilisation rapide
 Voir le **[guide pas à pas illustré](docs/GUIDE.md)**.
 
-1. Saisis ta clé **OpenAI** (obligatoire) et éventuellement **Giphy**.
+1. Choisis un fournisseur LLM, puis saisis sa clé API et éventuellement une clé **Giphy**.
 2. Choisis ta VOD `.mp4` et, si tu l'as, le chat `.json`.
 3. Règle le cadrage de ta webcam.
 4. Clique sur **Lancer les agents IA**.
@@ -58,10 +61,12 @@ app.py    ancienne interface web Streamlit (dev)
 - **« FFmpeg a échoué »** : le message contient la fin du log FFmpeg ; vérifie les chemins et le format de la vidéo.
 - **GPU indisponible** : bascule automatique sur le CPU (plus lent) ; choisis `small` pour accélérer.
 - **Pas de mèmes web** : renseigne une clé Giphy.
+- **Erreur 429 ou crédits épuisés** : vérifie le quota et la facturation du fournisseur sélectionné, ou choisis un autre fournisseur avec sa propre clé. Les quotas et tarifs sont propres à chaque fournisseur.
+- **Modèle indisponible** : vérifie son identifiant et son accès auprès du fournisseur ; tu peux saisir un autre modèle compatible avec les réponses JSON.
 - Les mèmes et SFX ne sont pas dans le dépôt : place les tiens dans `assets/memes` et `assets/sfx`.
 
 ## Confidentialité
-Les clés API ne sont enregistrées (dans `%APPDATA%\OnaVideoMaker\settings.json`) que si tu coches « Mémoriser ». Les transcriptions sont envoyées à OpenAI pour l'analyse.
+Les clés API ne sont enregistrées (en clair dans `%APPDATA%\OnaVideoMaker\settings.json`) que si tu coches « Mémoriser ». Les transcriptions et les données du chat sont envoyées au fournisseur LLM sélectionné pour l'analyse.
 
 ## Licence
 [MIT](LICENSE)

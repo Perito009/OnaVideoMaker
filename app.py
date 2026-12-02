@@ -3,9 +3,9 @@ import os
 from pathlib import Path
 import streamlit as st
 from faster_whisper import WhisperModel
-from openai import OpenAI
 
 import main as pipeline
+from llm_providers import PROVIDERS, create_client
 
 # ==========================================
 # CONFIGURATION DE LA PAGE
@@ -25,12 +25,16 @@ st.caption("Analyse VOD & Chat Twitch • Détection virale • Montage 9:16 ave
 with st.sidebar:
     st.header("⚙️ Configuration")
 
+    provider = st.selectbox("Fournisseur LLM", options=list(PROVIDERS), key="llm_provider")
+    llm_keys = st.session_state.setdefault("llm_keys", {})
     api_key_input = st.text_input(
-        "Clé API OpenAI (Obligatoire)",
-        value=os.getenv("OPENAI_API_KEY", ""),
+        f"Clé API {provider} (Obligatoire)",
+        value=llm_keys.get(provider, os.getenv(PROVIDERS[provider]["env_key"], "")),
         type="password",
+        key=f"llm_key_{provider}",
         help="Saisie masquée. Jamais enregistrée dans le code source.",
     )
+    llm_keys[provider] = api_key_input
 
     giphy_key_input = st.text_input(
         "Clé API Giphy (Optionnel — Mèmes Web)",
@@ -41,9 +45,12 @@ with st.sidebar:
 
     model_choice = st.selectbox(
         "Modèle LLM (Agents 1 & 2)",
-        options=["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"],
+        options=[*PROVIDERS[provider]["models"], "Autre..."],
         index=0,
+        key=f"llm_model_{provider}",
     )
+    if model_choice == "Autre...":
+        model_choice = st.text_input("Identifiant du modèle", key=f"llm_custom_model_{provider}")
 
     whisper_device = st.selectbox(
         "Matériel Transcription (Whisper)",
@@ -102,7 +109,10 @@ with tab_run:
 
     if launch_btn:
         if not api_key_input.strip():
-            st.error("Renseigne ta clé API OpenAI dans la barre latérale à gauche avant de lancer.")
+            st.error(f"Renseigne ta clé API {provider} dans la barre latérale à gauche avant de lancer.")
+            st.stop()
+        if not model_choice.strip():
+            st.error("Renseigne un modèle LLM avant de lancer.")
             st.stop()
 
         video_path: Path | None = None
@@ -128,11 +138,8 @@ with tab_run:
                 chat_path = candidate_chat
 
         # Injecter la configuration dynamique dans le module pipeline
-        os.environ["OPENAI_API_KEY"] = api_key_input.strip()
-        os.environ["GIPHY_API_KEY"] = giphy_key_input.strip()
-        pipeline.client = OpenAI(api_key=api_key_input.strip())
+        llm_client = create_client(provider, api_key_input)
         pipeline.GIPHY_API_KEY = giphy_key_input.strip()
-        pipeline.MODEL_NAME = model_choice
         pipeline.FACECAM_CROP = f"{int(cam_w)}:{int(cam_h)}:{int(cam_x)}:{int(cam_y)}"
 
         with st.status("Exécution du pipeline multi-agents en cours...", expanded=True) as status:
@@ -159,7 +166,7 @@ with tab_run:
 
             st.write("🕵️ **Étape 3/4 :** Agent 1 (Détective) — Sélection des meilleurs moments...")
             agent1_input = pipeline.format_transcript_for_agent1(words_data, chat_peaks)
-            clips = pipeline.run_agent_1(agent1_input)
+            clips = pipeline.run_agent_1(agent1_input, llm_client=llm_client, model_name=model_choice.strip())
             st.write(f"→ {len(clips)} clip(s) sélectionné(s).")
 
             if not clips:
@@ -175,7 +182,9 @@ with tab_run:
                 st.write(f"• Montage de **{clip_id}** : *{title}* (score {clip.get('viral_score', '-')}/10)")
 
                 current_assets = pipeline.get_available_assets()
-                plan = pipeline.run_agent_2(clip, words_data, current_assets)
+                plan = pipeline.run_agent_2(
+                    clip, words_data, current_assets, llm_client=llm_client, model_name=model_choice.strip()
+                )
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
                 )

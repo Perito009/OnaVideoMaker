@@ -13,7 +13,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 app = QApplication([])
 win = desktop_app.MainWindow()
-win.openai_key.clear()
+win.llm_key.clear()
 win.giphy_key.clear()
 win.video_edit.setText(r"C:\Users\Streamer\Videos\ma_vod.mp4")
 win.chat_edit.setText(r"C:\Users\Streamer\Videos\ma_vod.json")

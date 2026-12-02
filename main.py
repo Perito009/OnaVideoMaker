@@ -272,10 +272,10 @@ Réponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schéma :
 }"""
 
 
-def run_agent_1(prompt_payload_text: str) -> list[dict]:
+def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, model_name: str | None = None) -> list[dict]:
     print("[Agent 1] Sélection des meilleurs moments...")
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
+    response = (llm_client if llm_client is not None else client).chat.completions.create(
+        model=model_name if model_name is not None else MODEL_NAME,
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
@@ -389,7 +389,8 @@ def fetch_meme_from_web(query: str) -> str | None:
         return None
 
 
-def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict) -> dict:
+def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, *,
+                llm_client: OpenAI | None = None, model_name: str | None = None) -> dict:
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
@@ -415,8 +416,8 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict) -> dict:
         ensure_ascii=False,
     )
 
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
+    response = (llm_client if llm_client is not None else client).chat.completions.create(
+        model=model_name if model_name is not None else MODEL_NAME,
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
