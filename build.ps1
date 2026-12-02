@@ -22,6 +22,11 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller a échoué" }
 Compress-Archive -Force -Path dist\OnaVideoMaker\* -DestinationPath dist\OnaVideoMaker-Windows.zip
 
 # Installateur .exe si Inno Setup est installé
-$iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-if (Test-Path $iscc) { & $iscc installer.iss }
+$isccCandidates = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+)
+$iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iscc) { & $iscc installer.iss }
 else { Write-Host "Inno Setup absent : installateur ignoré (le ZIP suffit)." }

@@ -12,6 +12,8 @@ Studio de clipping IA pour streamers Twitch : à partir d'une VOD (et du chat), 
 - Rendu **FFmpeg** 1080×1920 : facecam + gameplay + sous-titres
 - Suivi du temps écoulé et estimation du temps restant pendant le traitement
 - Transcription CPU réglable jusqu'à tous les cœurs disponibles, avec progression détaillée des téléchargements de mèmes
+- Vérification des nouvelles versions au démarrage avec accès direct à l'installateur
+- Import rapide des vidéos et chats par glisser-déposer; taille de la VOD affichée avant le traitement
 - Application Windows native (PySide6), sans Python requis
 
 ## Installation (Windows)
@@ -32,7 +34,7 @@ FFmpeg doit être dans le `PATH` (ou copié dans `bin\ffmpeg.exe`).
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.1`).
+Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.3`).
 
 ## Utilisation rapide
 Voir le **[guide pas à pas illustré](docs/GUIDE.md)**.

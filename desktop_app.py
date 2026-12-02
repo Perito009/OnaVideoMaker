@@ -1,11 +1,13 @@
 """Interface Windows native (PySide6) pour OnaVideoMaker."""
 import json
 import os
+import re
 import sys
 import time
 import traceback
 from pathlib import Path
 
+import requests
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -24,7 +26,35 @@ import main as pipeline  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
+APP_VERSION = "1.0.3"
+LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
+LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
+
+
+class FileDropEdit(QLineEdit):
+    def __init__(self, extensions: set[str], parent=None):
+        super().__init__(parent)
+        self.extensions = extensions
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:
+        if any(
+            url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in self.extensions
+            for url in event.mimeData().urls()
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        for url in event.mimeData().urls():
+            path = Path(url.toLocalFile()) if url.isLocalFile() else None
+            if path and path.suffix.lower() in self.extensions:
+                self.setText(str(path))
+                event.acceptProposedAction()
+                return
+        event.ignore()
 
 
 def load_settings() -> dict:
@@ -52,6 +82,46 @@ class _LogStream:
 
     def flush(self) -> None:
         pass
+
+
+class UpdateChecker(QObject):
+    completed = Signal(str, str)
+
+    def run(self) -> None:
+        try:
+            response = requests.get(
+                LATEST_RELEASE_API,
+                headers={"Accept": "application/vnd.github+json", "User-Agent": APP_NAME},
+                timeout=(2, 3),
+            )
+            response.raise_for_status()
+            release = response.json()
+            if not isinstance(release, dict):
+                raise ValueError("Réponse GitHub invalide.")
+            tag = release.get("tag_name")
+            if not isinstance(tag, str) or not tag:
+                raise ValueError("La release GitHub ne contient pas de numéro de version.")
+            self.completed.emit(tag, "")
+        except (requests.RequestException, ValueError) as exc:
+            self.completed.emit("", str(exc))
+
+
+def _version_parts(version: str) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)", version.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _is_newer_version(candidate: str, current: str) -> bool:
+    candidate_parts = _version_parts(candidate)
+    current_parts = _version_parts(current)
+    if candidate_parts is None or current_parts is None:
+        return False
+    width = max(len(candidate_parts), len(current_parts))
+    return candidate_parts + (0,) * (width - len(candidate_parts)) > (
+        current_parts + (0,) * (width - len(current_parts))
+    )
 
 
 class Cancelled(Exception):
@@ -142,6 +212,8 @@ class MainWindow(QMainWindow):
         self.settings = load_settings()
         self.thread: QThread | None = None
         self.worker: Worker | None = None
+        self.update_thread: QThread | None = None
+        self.update_worker: UpdateChecker | None = None
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -193,12 +265,13 @@ class MainWindow(QMainWindow):
 
         # --- Colonne principale ---
         right = QVBoxLayout()
-        self.video_edit = QLineEdit()
-        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov)")
+        self.video_edit = FileDropEdit({".mp4", ".mkv", ".mov"})
+        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov) — glisse-dépose ici")
+        self.video_edit.textChanged.connect(self._on_video_path_changed)
         b_video = QPushButton("Parcourir…")
         b_video.clicked.connect(self._pick_video)
-        self.chat_edit = QLineEdit()
-        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel)")
+        self.chat_edit = FileDropEdit({".json"})
+        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel) — glisse-dépose ici")
         b_chat = QPushButton("Parcourir…")
         b_chat.clicked.connect(self._pick_chat)
         for edit, btn in ((self.video_edit, b_video), (self.chat_edit, b_chat)):
@@ -206,6 +279,9 @@ class MainWindow(QMainWindow):
             row.addWidget(edit)
             row.addWidget(btn)
             right.addLayout(row)
+        self.video_info = QLabel("Glisse une vidéo ici ou sélectionne-la pour afficher ses informations.")
+        self.video_info.setObjectName("videoInfo")
+        right.addWidget(self.video_info)
 
         row = QHBoxLayout()
         self.start_btn = QPushButton("Lancer les agents IA et monter les clips")
@@ -220,6 +296,9 @@ class MainWindow(QMainWindow):
         self.progress_title = QLabel("Prêt pour le montage")
         self.progress_title.setObjectName("progressTitle")
         right.addWidget(self.progress_title)
+        self.update_status = QLabel(f"OnaVideoMaker v{APP_VERSION} — vérification des mises à jour…")
+        self.update_status.setObjectName("updateStatus")
+        right.addWidget(self.update_status)
         self.bar = QProgressBar()
         right.addWidget(self.bar)
         self.time_label = QLabel("Durée : 00:00   •   Temps restant : —")
@@ -260,9 +339,41 @@ class MainWindow(QMainWindow):
             QProgressBar::chunk { background: #818cf8; border-radius: 6px; }
             QLabel#progressTitle { color: #c7d2fe; font-size: 15px; font-weight: 600; padding-top: 5px; }
             QLabel#timeLabel { color: #9ca3af; padding-bottom: 4px; }
+            QLabel#updateStatus { color: #9ca3af; font-size: 11px; }
+            QLabel#videoInfo { color: #9ca3af; font-size: 11px; }
             QCheckBox { spacing: 8px; }
         """)
         self._refresh_results()
+        QTimer.singleShot(1200, self._check_for_updates)
+
+    def _check_for_updates(self) -> None:
+        self.update_thread = QThread(self)
+        self.update_worker = UpdateChecker()
+        self.update_worker.moveToThread(self.update_thread)
+        self.update_thread.started.connect(self.update_worker.run)
+        self.update_worker.completed.connect(self._update_check_completed)
+        self.update_worker.completed.connect(self.update_thread.quit)
+        self.update_worker.completed.connect(self.update_worker.deleteLater)
+        self.update_thread.start()
+
+    def _update_check_completed(self, latest: str, error: str) -> None:
+        if error:
+            self.update_status.setText("Mise à jour non vérifiée (connexion indisponible).")
+            return
+        if _is_newer_version(latest, APP_VERSION):
+            self.update_status.setText(f"Nouvelle version disponible : {latest}")
+            choice = QMessageBox.question(
+                self,
+                f"{APP_NAME} — mise à jour disponible",
+                f"La version {latest} est disponible (version installée : {APP_VERSION}).\n"
+                "Voulez-vous ouvrir le téléchargement de l’installateur ?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if choice == QMessageBox.Yes:
+                QDesktopServices.openUrl(QUrl(LATEST_INSTALLER_URL))
+        else:
+            self.update_status.setText(f"Application à jour — v{APP_VERSION}")
 
     @staticmethod
     def _format_duration(seconds: float) -> str:
@@ -306,9 +417,21 @@ class MainWindow(QMainWindow):
                                            "Vidéos (*.mp4 *.mkv *.mov);;Tous (*.*)")
         if f:
             self.video_edit.setText(f)
-            guess = Path(f).with_suffix(".json")
-            if guess.exists() and not self.chat_edit.text():
-                self.chat_edit.setText(str(guess))
+
+    def _on_video_path_changed(self, value: str) -> None:
+        if not value.strip():
+            self.video_info.setText("Glisse une vidéo ici ou sélectionne-la pour afficher ses informations.")
+            return
+        video = Path(value.strip())
+        try:
+            size_mb = video.stat().st_size / (1024 * 1024)
+        except OSError:
+            self.video_info.setText("Fichier vidéo introuvable.")
+            return
+        self.video_info.setText(f"{video.name}  •  {size_mb:.1f} Mo")
+        guess = video.with_suffix(".json")
+        if guess.is_file() and not self.chat_edit.text().strip():
+            self.chat_edit.setText(str(guess))
 
     def _pick_chat(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choisir le chat", str(pipeline.INPUT_DIR), "JSON (*.json)")
@@ -397,6 +520,9 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             self.thread.quit()
             self.thread.wait(3000)
+        if self.update_thread and self.update_thread.isRunning():
+            self.update_thread.quit()
+            self.update_thread.wait(6000)
         event.accept()
 
 
