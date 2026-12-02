@@ -1,0 +1,158 @@
+# 📜 Changelog - OnaVideoMaker
+
+Toutes les modifications notables sont documentées dans ce fichier.
+
+---
+
+## [Unreleased]
+
+### À Venir
+- 🌍 Export directe vers TikTok/Instagram
+- 🎬 Support Twitch API pour VOD temps réel
+- 🎨 Templates de montage personnalisés
+- 📊 Analyses d'audience avancées
+- 🔧 Extension VSCode pour configuration
+
+---
+
+## [1.0.4] - 2024-01-15
+
+### ✨ Ajoutées
+- **Prévisualisation Caméra en Temps Réel** 📷
+  - Nouveau bouton "👁 Prévisualiser la caméra" dans la section Configuration
+  - Aperçu visuel avec représentation graphique XY sur fond 1920x1080
+  - Mise à jour automatique lors de la modification des paramètres
+  - Interface intuitive avec fenêtre de dialogue moderne
+
+- **Interface Utilisateur Modernisée** ✨
+  - Thème Tailwind/Slate avec couleurs actualisées
+  - Fond noir bleuté (#0f172a) pour meilleure lisibilité
+  - Bleus modernes (#3b82f6, #60a5fa) pour éléments actifs
+  - Gradients dégradés sur barre de progression
+  - Meilleure typographie avec Segoe UI
+  - Boutons améliorés avec états hover/pressed
+  - Champs de saisie avec focus states
+
+- **Documentation Améliorée** 📖
+  - Nouveau guide complet [GUIDE_CAMERA_PREVIEW.md](./GUIDE_CAMERA_PREVIEW.md)
+  - Guide d'utilisation pas à pas pour prévisualisation caméra
+  - Tableau des paramètres avec plages et valeurs par défaut
+
+### 🔧 Modifiées
+- Classe `CameraPreviewDialog` pour nouvelle fenêtre de prévisualisation
+- Méthodes `_on_camera_value_changed()` et `_show_camera_preview()`
+- CSS/StyleSheet complet de l'application desktop
+
+### ✅ Corrigées
+- Résolution complète des conflits de merge
+- Support conservé du multi-fournisseur LLM
+- Compatibilité maintenue avec fonctionnalités existantes
+
+---
+
+## [1.0.3] - 2023-12-20
+
+### ✨ Ajoutées
+- Support multi-fournisseur LLM
+  - OpenAI GPT-4, GPT-4o
+  - Anthropic Claude
+  - Groq
+  - Ollama (local)
+- Intégration Giphy pour mèmes web
+- Paramètres caméra configurables (X, Y, largeur, hauteur)
+
+### 🔧 Modifiées
+- Architecture agents pour meilleures performances
+- Optimisation détection moments viraux
+- Meilleure gestion des erreurs API
+
+### ✅ Corrigées
+- Bug caméra position non sauvegardée
+- Problème FFmpeg sur certains systèmes
+- Erreurs transcription Whisper
+
+---
+
+## [1.0.2] - 2023-12-01
+
+### ✨ Ajoutées
+- Mode desktop avec GUI PySide6
+- Support montage 9:16 optimisé
+- Insertion mèmes personnalisés
+- Bruitages et musique de fond
+
+### 🔧 Modifiées
+- Workflow montage pour meilleure qualité
+- Gestion mémoire sur vidéos longues
+- Performance transcription audio
+
+### ✅ Corrigées
+- Crash montage sur vidéos > 2h
+- Sous-titres mal synchronisés
+- Export vidéo corrompue
+
+---
+
+## [1.0.1] - 2023-11-15
+
+### ✨ Ajoutées
+- Interface Streamlit principale
+- Support VOD Twitch
+- Agents IA multi-tâches
+- Sous-titrage automatique Whisper
+
+### 🔧 Modifiées
+- Première version publique
+- Configuration initiale LLM
+- Workflow de base
+
+---
+
+## [1.0.0] - 2023-11-01
+
+### ✨ Ajoutées
+- **Version initiale** 🚀
+- Pipeline d'analyse VOD
+- Détection moments clés
+- Montage automatisé
+- Support multi-agents IA
+
+---
+
+## 📋 Format des Commits
+
+Nous utilisons le [Conventional Commits](https://www.conventionalcommits.org/):
+
+- `feat:` Nouvelle fonctionnalité
+- `fix:` Correction de bug
+- `docs:` Documentation
+- `style:` Formatage (pas de logique)
+- `refactor:` Restructuration du code
+- `perf:` Amélioration performance
+- `test:` Ajout/modification tests
+- `chore:` Maintenance (deps, build, etc.)
+
+**Exemples:**
+```
+feat: ajouter prévisualisation caméra temps réel
+fix: corriger bug détection mèmes
+docs: améliorer guide installation
+```
+
+---
+
+## 🔗 Ressources
+
+- [Contributing Guide](./CONTRIBUTING.md) — Comment contribuer
+- [Camera Preview Guide](./GUIDE_CAMERA_PREVIEW.md) — Utilisation caméra
+- [README](./README.md) — Documentation principale
+
+---
+
+<div align="center">
+
+**Merci de suivre l'évolution d'OnaVideoMaker!**
+
+[⬆️ Retour en haut](#-changelog---onavideomaker)
+
+</div>

@@ -1,0 +1,278 @@
+# 🔧 Dépannage - OnaVideoMaker
+
+Guide de résolution des problèmes courants.
+
+---
+
+## 🚨 Problèmes Courants
+
+### FFmpeg Non Trouvé
+
+**Erreur:**
+```
+FFmpeg not found. Please install FFmpeg or add it to your PATH.
+```
+
+**Solution:**
+
+**Windows (fourni):**
+- Vérifiez que `bin/ffmpeg.exe` existe
+- Si absent, téléchargez depuis [ffmpeg.org](https://ffmpeg.org/download.html)
+- Placez dans le dossier `bin/`
+
+**Linux:**
+```bash
+sudo apt-get update
+sudo apt-get install ffmpeg
+```
+
+**macOS:**
+```bash
+brew install ffmpeg
+```
+
+---
+
+### Clé API Invalide
+
+**Erreur:**
+```
+Invalid API key: OpenAI API key is invalid or expired
+```
+
+**Solution:**
+1. Vérifiez votre clé dans le fichier `.env`
+2. Vérifiez qu'elle n'est pas expirée
+3. Testez la clé sur le site officiel du fournisseur
+4. Assurez-vous que votre compte a des crédits disponibles
+5. Redémarrez l'application
+
+**Par fournisseur:**
+
+| Fournisseur | Lien |
+|-----------|------|
+| OpenAI | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) |
+| Claude | [console.anthropic.com](https://console.anthropic.com) |
+| Groq | [console.groq.com](https://console.groq.com) |
+| Ollama | Exécute localement, pas de clé |
+
+---
+
+### Application Ne Démarre Pas
+
+**Erreur:**
+```
+ModuleNotFoundError: No module named 'streamlit'
+```
+
+**Solution:**
+```bash
+# Réinstallez les dépendances
+pip install -r requirements.txt
+
+# Vérifiez Python 3.9+
+python --version
+
+# Mettez à jour pip
+pip install --upgrade pip
+```
+
+---
+
+### Prévisualisation Caméra Non Visible
+
+**Problème:** Le bouton "👁 Prévisualiser la caméra" ne fonctionne pas
+
+**Solution:**
+1. Vérifiez que vous êtes sur la branche `main`
+   ```bash
+   git branch
+   ```
+
+2. Mettez à jour le code
+   ```bash
+   git pull origin main
+   ```
+
+3. Redémarrez l'application
+   ```bash
+   streamlit run app.py
+   ```
+
+4. Vérifiez les paramètres caméra (doivent être entre 0-1920)
+
+---
+
+### Mèmes Manquants
+
+**Problème:** "Aucun mème trouvé dans assets/memes/"
+
+**Solution:**
+
+1. **Vérifiez le dossier existe:**
+   ```bash
+   ls -la assets/memes/
+   ```
+
+2. **Ajoutez des mèmes:**
+   - Formats acceptés: PNG, GIF, JPG
+   - Dimension recommandée: 400x400 pixels
+   - Copiez-les dans `assets/memes/`
+
+3. **Utilisez Giphy (web):**
+   - Obtenez une clé Giphy: [developers.giphy.com](https://developers.giphy.com)
+   - Ajoutez-la à `.env`:
+     ```env
+     GIPHY_API_KEY=your_key_here
+     ```
+   - Redémarrez l'application
+
+---
+
+### Problème Montage Vidéo
+
+**Erreur:** "Video processing failed"
+
+**Causes possibles:**
+
+1. **Fichier vidéo corrompu**
+   ```bash
+   ffprobe input/video.mp4
+   ```
+
+2. **FFmpeg incompatible**
+   ```bash
+   ffmpeg -version
+   ```
+
+3. **Espace disque insuffisant**
+   - Minimum 5GB nécessaires
+   - Vidéo temporaire créée dans `work/`
+
+**Solution:**
+- Essayez avec une vidéo plus courte d'abord
+- Vérifiez les logs: `work/logs/`
+- Libérez de l'espace disque
+
+---
+
+### Transcription Whisper Lente
+
+**Problème:** La transcription prend trop longtemps
+
+**Solution:**
+
+1. **Utilisez un modèle plus rapide:**
+   - Dans `app.py`, changez:
+     ```python
+     model = WhisperModel("base")  # Au lieu de "small"
+     ```
+
+2. **Activez CUDA** (si GPU disponible):
+   ```bash
+   pip install torch --index-url https://download.pytorch.org/whl/cu118
+   ```
+
+3. **Réduisez la durée** de la vidéo
+
+---
+
+### Erreur de Mémoire
+
+**Erreur:**
+```
+MemoryError: Unable to allocate memory
+```
+
+**Solution:**
+
+1. **Réduisez la taille vidéo:**
+   ```bash
+   ffmpeg -i input.mp4 -s 720x480 output.mp4
+   ```
+
+2. **Augmentez la mémoire virtuelle** (Windows):
+   - Paramètres → Système → Paramètres avancés du système
+   - Variables d'environnement → Nouveau
+   - Ajoutez `_JAVA_OPTIONS=-Xmx4G`
+
+3. **Fermez autres applications**
+
+---
+
+### Logs Inaccessibles
+
+**Problème:** Impossible de voir les logs
+
+**Solution:**
+
+1. **Vérifiez le dossier logs:**
+   ```bash
+   ls work/logs/
+   ```
+
+2. **Activez le mode debug:**
+   - Dans `.env`: `LOG_LEVEL=DEBUG`
+   - Redémarrez l'application
+
+3. **Logs en direct:**
+   ```bash
+   tail -f work/logs/app.log
+   ```
+
+---
+
+## 🆘 Problèmes Avancés
+
+### Conflit Merge Git
+
+```bash
+git status
+# Voir les fichiers en conflit
+nano fichier_conflictuel.py
+# Résoudre manuellement
+git add fichier_conflictuel.py
+git commit -m "fix: résoudre conflit merge"
+```
+
+### Réinitialiser Complètement
+
+```bash
+# Restaurer état initial
+git reset --hard HEAD
+git clean -fd
+
+# Réinstaller tout
+rm -rf venv
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+### Performance GPU
+
+Verifiez si CUDA est utilisé:
+```python
+import torch
+print(torch.cuda.is_available())
+print(torch.cuda.get_device_name(0))
+```
+
+---
+
+## 📞 Besoin d'Aide Supplémentaire?
+
+- 🐛 **Bug confirmé**: [Ouvrir une issue](https://github.com/Perito009/OnaVideoMaker/issues)
+- 💡 **Question**: [Discussion](https://github.com/Perito009/OnaVideoMaker/discussions)
+- 💬 **Chat en direct**: [Discord](https://discord.gg/...)
+
+---
+
+<div align="center">
+
+**Problème non listé? [Créez une issue](https://github.com/Perito009/OnaVideoMaker/issues) avec:**
+- Description du problème
+- Logs de `work/logs/app.log`
+- Votre configuration (Python version, OS, etc.)
+
+</div>
