@@ -3,4 +3,5 @@ faster-whisper
 av>=11,<19
 openai
 requests
+numpy
 pyinstaller

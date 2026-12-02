@@ -22,8 +22,8 @@ FFmpeg not found. Please install FFmpeg or add it to your PATH.
 
 Si FFmpeg échoue avec le code `3221225781` (`0xC0000135`), une bibliothèque
 nécessaire est absente. L'application essaie alors la version installée dans le
-`PATH`. Pour construire une release, remplacez `bin/ffmpeg.exe` par une version
-Windows autonome et vérifiez qu'elle démarre avec `bin\ffmpeg.exe -version`.
+`PATH`. `build.ps1` télécharge automatiquement une version Windows autonome dans
+`bin/ffmpeg.exe` si elle est absente ou ne démarre pas (vérifiable avec `bin\ffmpeg.exe -version`).
 
 **Linux:**
 ```bash

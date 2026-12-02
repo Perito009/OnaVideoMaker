@@ -2,14 +2,29 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-# FFmpeg embarqué : bin\ffmpeg.exe (copié depuis le PATH s'il est absent)
+# FFmpeg embarqué : bin\ffmpeg.exe doit être une version Windows autonome (sans DLL externes).
+# Absent ou non fonctionnel, il est téléchargé automatiquement (build statique gyan.dev).
 New-Item -ItemType Directory -Force bin | Out-Null
-if (-not (Test-Path bin\ffmpeg.exe)) {
-    $ff = Get-Command ffmpeg -ErrorAction Stop
-    Copy-Item $ff.Source bin\ffmpeg.exe
+function Test-Ffmpeg {
+    if (-not (Test-Path bin\ffmpeg.exe)) { return $false }
+    & "$PSScriptRoot\bin\ffmpeg.exe" -version 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
 }
-& "$PSScriptRoot\bin\ffmpeg.exe" -version 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Ffmpeg)) {
+    Write-Host "FFmpeg absent ou non fonctionnel : téléchargement d'une version autonome…"
+    if (Test-Path bin\ffmpeg.exe) { Move-Item -Force bin\ffmpeg.exe bin\ffmpeg.exe.old }
+    $zip = Join-Path $env:TEMP "ffmpeg-release-essentials.zip"
+    $tmp = Join-Path $env:TEMP "ffmpeg-essentials"
+    $ProgressPreference = "SilentlyContinue"
+    Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zip
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    Expand-Archive -Path $zip -DestinationPath $tmp -Force
+    $exe = Get-ChildItem $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+    if (-not $exe) { throw "ffmpeg.exe introuvable dans l'archive téléchargée." }
+    Copy-Item $exe.FullName bin\ffmpeg.exe -Force
+    Remove-Item -Recurse -Force $tmp, $zip
+}
+if (-not (Test-Ffmpeg)) {
     throw "Le FFmpeg fourni ne démarre pas. Remplacez bin\ffmpeg.exe par une version Windows autonome avant de construire la release."
 }
 
