@@ -10,6 +10,8 @@ Studio de clipping IA pour streamers Twitch : à partir d'une VOD (et du chat), 
 - **Agent 1 – Détective** : choisit les extraits viraux (20–55 s)
 - **Agent 2 – Monteur** : jump cuts, zooms, mèmes locaux ou Giphy, SFX
 - Rendu **FFmpeg** 1080×1920 : facecam + gameplay + sous-titres
+- Suivi du temps écoulé et estimation du temps restant pendant le traitement
+- Transcription CPU réglable jusqu'à tous les cœurs disponibles, avec progression détaillée des téléchargements de mèmes
 - Application Windows native (PySide6), sans Python requis
 
 ## Installation (Windows)

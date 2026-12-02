@@ -2,10 +2,11 @@
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
@@ -91,7 +92,12 @@ class Worker(QObject):
             self._check()
 
             self.log.emit("Étape 2/4 : transcription Whisper (peut être long)")
-            words = pipeline.transcribe_video(self.video, cfg["whisper_size"], cfg["device"])
+            self.log.emit(
+                f"Whisper « {cfg['whisper_size']} » — {cfg['cpu_threads']} cœur(s) CPU configuré(s)."
+            )
+            words = pipeline.transcribe_video(
+                self.video, cfg["whisper_size"], cfg["device"], cfg["cpu_threads"]
+            )
             self.log.emit(f"{len(words)} mots horodatés.")
             self.progress.emit(30)
             self._check()
@@ -108,12 +114,13 @@ class Worker(QObject):
                 self._check()
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
                 title = clip.get("hook_title", clip_id)
-                self.log.emit(f"Montage de {clip_id} : {title}")
+                self.log.emit(f"[{i + 1}/{len(clips)}] Préparation du plan de montage : {clip_id} — {title}")
                 plan = pipeline.run_agent_2(clip, words, pipeline.get_available_assets())
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
                 out = pipeline.OUTPUT_DIR / f"{self.video.stem}_{clip_id}_{safe}.mp4"
+                self.log.emit(f"[{i + 1}/{len(clips)}] Rendu vidéo FFmpeg en cours…")
                 pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out)
                 self.clip_done.emit(str(out))
                 self.progress.emit(40 + int(60 * (i + 1) / len(clips)))
@@ -158,12 +165,17 @@ class MainWindow(QMainWindow):
         self.whisper = QComboBox()
         self.whisper.addItems(["small", "medium", "large-v3"])
         self.whisper.setCurrentText(self.settings.get("whisper_size", "medium"))
+        self.cpu_threads = QSpinBox()
+        self.cpu_threads.setRange(1, os.cpu_count() or 1)
+        self.cpu_threads.setValue(min(int(self.settings.get("cpu_threads", os.cpu_count() or 1)), os.cpu_count() or 1))
+        self.cpu_threads.setToolTip("Nombre de cœurs utilisés pour la transcription CPU.")
         form.addRow("Clé OpenAI *", self.openai_key)
         form.addRow("Clé Giphy", self.giphy_key)
         form.addRow("", self.remember)
         form.addRow("Modèle LLM", self.model)
         form.addRow("Whisper", self.whisper)
         form.addRow("Matériel", self.device)
+        form.addRow("Cœurs CPU Whisper", self.cpu_threads)
 
         self.cam = {}
         for key, label, default, hi in (("cam_w", "Webcam largeur", 360, 1920), ("cam_h", "Webcam hauteur", 270, 1080),
@@ -205,8 +217,14 @@ class MainWindow(QMainWindow):
         row.addWidget(self.cancel_btn)
         right.addLayout(row)
 
+        self.progress_title = QLabel("Prêt pour le montage")
+        self.progress_title.setObjectName("progressTitle")
+        right.addWidget(self.progress_title)
         self.bar = QProgressBar()
         right.addWidget(self.bar)
+        self.time_label = QLabel("Durée : 00:00   •   Temps restant : —")
+        self.time_label.setObjectName("timeLabel")
+        right.addWidget(self.time_label)
         self.logs = QPlainTextEdit()
         self.logs.setReadOnly(True)
         right.addWidget(self.logs, 2)
@@ -221,7 +239,63 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(cfg_box, 0)
         layout.addLayout(right, 1)
+        self.elapsed_timer = QTimer(self)
+        self.elapsed_timer.setInterval(1000)
+        self.elapsed_timer.timeout.connect(self._update_elapsed)
+        self._started_at = 0.0
+        self.setStyleSheet("""
+            QWidget { background: #111827; color: #e5e7eb; font-size: 13px; }
+            QGroupBox { background: #172033; border: 1px solid #29364d; border-radius: 12px;
+                        margin-top: 12px; padding: 14px 10px 10px; font-weight: 600; }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #a5b4fc; }
+            QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+                background: #0b1220; border: 1px solid #344158; border-radius: 7px; padding: 7px;
+                selection-background-color: #6366f1;
+            }
+            QPushButton { background: #29364d; border: 0; border-radius: 7px; padding: 9px 12px; }
+            QPushButton:hover { background: #3b4b66; }
+            QPushButton:disabled { color: #778198; background: #202a3a; }
+            QProgressBar { background: #0b1220; border: 0; border-radius: 6px; height: 14px;
+                           text-align: center; }
+            QProgressBar::chunk { background: #818cf8; border-radius: 6px; }
+            QLabel#progressTitle { color: #c7d2fe; font-size: 15px; font-weight: 600; padding-top: 5px; }
+            QLabel#timeLabel { color: #9ca3af; padding-bottom: 4px; }
+            QCheckBox { spacing: 8px; }
+        """)
         self._refresh_results()
+
+    @staticmethod
+    def _format_duration(seconds: float) -> str:
+        seconds = max(0, int(seconds))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+    def _update_elapsed(self) -> None:
+        if not self._started_at:
+            return
+        elapsed = time.monotonic() - self._started_at
+        percent = self.bar.value()
+        remaining = "—"
+        if percent >= 20 and percent < 100:
+            remaining = self._format_duration(elapsed * (100 - percent) / percent)
+        self.time_label.setText(
+            f"Durée écoulée : {self._format_duration(elapsed)}   •   "
+            f"Temps restant estimé : {remaining}"
+        )
+
+    def _update_progress(self, value: int) -> None:
+        self.bar.setValue(value)
+        stages = (
+            (5, "Analyse du chat"),
+            (30, "Transcription audio"),
+            (40, "Sélection des meilleurs moments"),
+            (100, "Montage et export des clips"),
+        )
+        for threshold, title in stages:
+            if value <= threshold:
+                self.progress_title.setText(f"{title}  •  {value}%")
+                break
 
     @staticmethod
     def _open(path: Path) -> None:
@@ -270,6 +344,7 @@ class MainWindow(QMainWindow):
             "model": self.model.currentText(),
             "device": self.device.currentText(),
             "whisper_size": self.whisper.currentText(),
+            "cpu_threads": self.cpu_threads.value(),
             **{k: sb.value() for k, sb in self.cam.items()},
         }
         keep = {k: v for k, v in cfg.items() if k not in ("openai_key", "giphy_key")}
@@ -280,6 +355,10 @@ class MainWindow(QMainWindow):
 
         self.logs.clear()
         self.bar.setValue(0)
+        self.progress_title.setText("Préparation du traitement…")
+        self.time_label.setText("Durée écoulée : 00:00   •   Temps restant estimé : —")
+        self._started_at = time.monotonic()
+        self.elapsed_timer.start()
         self.start_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
 
@@ -288,7 +367,7 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.log.connect(self.logs.appendPlainText)
-        self.worker.progress.connect(self.bar.setValue)
+        self.worker.progress.connect(self._update_progress)
         self.worker.clip_done.connect(self._add_result)
         self.worker.finished.connect(self._finished)
         self.thread.start()
@@ -307,6 +386,8 @@ class MainWindow(QMainWindow):
         if self.thread:
             self.thread.quit()
             self.thread.wait()
+        self.elapsed_timer.stop()
+        self._update_elapsed()
         if not ok and not msg.startswith("Traitement annulé"):
             QMessageBox.critical(self, APP_NAME, msg)
 

@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections import defaultdict
 from pathlib import Path
 import requests
@@ -166,7 +167,12 @@ def detect_chat_peaks(chat_json_path: Path | None, bucket_sec: int = 15) -> list
 # ==========================================
 # ÉTAPE 1B : TRANSCRIPTION MOT À MOT
 # ==========================================
-def transcribe_video(video_path: Path, model_size: str = "medium", device: str = "auto") -> list[dict]:
+def transcribe_video(
+    video_path: Path,
+    model_size: str = "medium",
+    device: str = "auto",
+    cpu_threads: int | None = None,
+) -> list[dict]:
     """Transcrit la vidéo en liste de mots avec leurs timestamps exacts (GPU si dispo, sinon CPU)."""
     cache_file = WORK_DIR / f"{video_path.stem}_{model_size}_words.json"
     if cache_file.exists():
@@ -181,7 +187,12 @@ def transcribe_video(video_path: Path, model_size: str = "medium", device: str =
         except Exception as exc:
             print(f"[Whisper] GPU indisponible ({exc}), bascule sur le CPU.")
     if model is None:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        model = WhisperModel(
+            model_size,
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=cpu_threads or (os.cpu_count() or 1),
+        )
     segments, _ = model.transcribe(str(video_path), language="fr", word_timestamps=True)
 
     words_data = []
@@ -347,8 +358,30 @@ def fetch_meme_from_web(query: str) -> str | None:
         if not mp4_url:
             return None
 
-        video_bytes = requests.get(mp4_url, timeout=12).content
-        target_path.write_bytes(video_bytes)
+        print(f"[Téléchargement] Récupération du mème « {clean_query} » depuis Giphy…")
+        with requests.get(mp4_url, timeout=30, stream=True) as download:
+            download.raise_for_status()
+            total = int(download.headers.get("content-length", 0))
+            received = 0
+            temp_path = target_path.with_suffix(".mp4.part")
+            started = time.monotonic()
+            try:
+                with temp_path.open("wb") as file:
+                    for chunk in download.iter_content(chunk_size=256 * 1024):
+                        if not chunk:
+                            continue
+                        file.write(chunk)
+                        received += len(chunk)
+                        if total:
+                            percent = int(received * 100 / total)
+                            print(f"[Téléchargement] {percent}% — {received / 1_048_576:.1f}/{total / 1_048_576:.1f} Mo")
+                        else:
+                            elapsed = max(0.1, time.monotonic() - started)
+                            print(f"[Téléchargement] {received / 1_048_576:.1f} Mo reçus — {received / elapsed / 1_048_576:.1f} Mo/s")
+                temp_path.replace(target_path)
+            except Exception:
+                temp_path.unlink(missing_ok=True)
+                raise
         print(f"[Web Meme] Téléchargé et ajouté à la bibliothèque : {target_path.name}")
         return target_path.name
     except Exception as exc:
