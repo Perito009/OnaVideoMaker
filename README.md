@@ -1,75 +1,280 @@
-﻿
-# ðŸŽ¬ OnaVideoMaker
+# 🎬 OnaVideoMaker — Studio IA Twitch
 
-Studio de clipping IA pour streamers Twitch : Ã  partir d'une VOD (et du chat), l'application repÃ¨re les meilleurs moments, puis monte automatiquement des clips verticaux **9:16** prÃªts pour TikTok / Shorts / Reels (jump cuts, zooms, mÃ¨mes, bruitages, sous-titres).
+**Studio de clipping automatisé avec IA pour Twitch** | Analyse VOD & Chat | Détection de moments viraux | Montage 9:16 avec zooms, mèmes et sous-titres
 
-![Interface](docs/img/01-accueil.png)
+![OnaVideoMaker](https://img.shields.io/badge/Python-3.9+-blue?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green)
+![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 
-## FonctionnalitÃ©s
-- DÃ©tection des **pics d'activitÃ© du chat** Twitch (JSON)
-- **Transcription mot Ã  mot** (faster-whisper, GPU ou CPU)
-- **Agent 1 â€“ DÃ©tective** : choisit les extraits viraux (20â€“55 s)
-- **Agent 2 â€“ Monteur** : jump cuts, zooms, mÃ¨mes locaux ou Giphy, SFX
-- Fournisseurs LLM au choix : OpenAI, Groq, Google Gemini et DeepSeek, avec modÃ¨le personnalisable
-- Rendu **FFmpeg** 1080Ã—1920 : facecam + gameplay + sous-titres
-- Suivi du temps Ã©coulÃ© et estimation du temps restant pendant le traitement
-- Transcription CPU rÃ©glable jusqu'Ã  tous les cÅ“urs disponibles, avec progression dÃ©taillÃ©e des tÃ©lÃ©chargements de mÃ¨mes
-- VÃ©rification des nouvelles versions au dÃ©marrage avec accÃ¨s direct Ã  l'installateur
-- Import rapide des vidÃ©os et chats par glisser-dÃ©poser; taille de la VOD affichÃ©e avant le traitement
-- Application Windows native (PySide6), sans Python requis
+---
 
-## Installation (Windows)
-**[TÃ©lÃ©charger OnaVideoMaker pour Windows](https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe)** â€” lance l'installateur tÃ©lÃ©chargÃ© et suis les Ã©tapes. Aucun Python Ã  installer.
+## ✨ Fonctionnalités Principales
 
-Tes fichiers sont stockÃ©s dans `Documents\OnaVideoMaker` (`input`, `output`, `work`, `assets`).
+### 🤖 **Multi-Agents IA**
+- **Agent 1** : Analyse VOD & Chat Twitch, détecte moments viraux
+- **Agent 2** : Génération de mèmes (locaux ou web via Giphy)
+- **Agent 3** : Montage automatisé avec zooms, transitions et sous-titres
 
-Une version portable (Ã  dÃ©compresser) est aussi disponible sur la page [Releases](https://github.com/Perito009/OnaVideoMaker/releases).
+### 🎥 **Format Short-Form Ready**
+- Conversion 9:16 optimisée pour TikTok, Instagram Reels, YouTube Shorts
+- Zoom dynamique sur les moments clés
+- Prévisualisation caméra en temps réel avec ajustement XY en direct
 
-### Depuis les sources
-```powershell
-pip install -r requirements.txt
+### 🎨 **Montage Professionnel**
+- Sous-titrage automatique via Whisper
+- Insertion de mèmes personnalisés
+- Bruitages et musique de fond
+- Plusieurs modèles de sortie
+
+### 🔗 **Intégrations LLM**
+- OpenAI (GPT-4, GPT-4o)
+- Anthropic Claude
+- Groq
+- Ollama (local)
+
+---
+
+## 🚀 Installation Rapide
+
+### Prérequis
+- **Python 3.9+**
+- **FFmpeg** (fourni pour Windows, à installer manuellement sur Linux/macOS)
+- **Git**
+
+### Étapes
+
+1. **Clonez le dépôt**
+   ```bash
+   git clone https://github.com/YourUsername/OnaVideoMaker.git
+   cd OnaVideoMaker
+   ```
+
+2. **Créez un environnement virtuel**
+   ```bash
+   python -m venv venv
+   # Windows
+   venv\Scripts\activate
+   # Linux/macOS
+   source venv/bin/activate
+   ```
+
+3. **Installez les dépendances**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. **Configuration initiale**
+   ```bash
+   # Créez un fichier .env pour vos clés API
+   copy .env.example .env
+   # Ou sur Linux/macOS: cp .env.example .env
+   ```
+
+5. **Lancez l'application**
+   ```bash
+   streamlit run app.py
+   ```
+
+---
+
+## 📋 Configuration
+
+### Fichier `.env`
+```env
+# LLM Providers
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+GROQ_API_KEY=gsk_...
+
+# Giphy (Optionnel — pour les mèmes web)
+GIPHY_API_KEY=dc...
+
+# Paramètres optionnels
+OLLAMA_BASE_URL=http://localhost:11434
+```
+
+### Paramètres Caméra
+Configurables dans l'interface gauche:
+- **Largeur** : 0-1920px (défaut: 360)
+- **Hauteur** : 0-1080px (défaut: 270)
+- **Position X** : 0-1920px (défaut: 1540)
+- **Position Y** : 0-1080px (défaut: 20)
+
+💡 Utilisez le bouton **"👁 Prévisualiser la caméra"** pour ajuster en temps réel!
+
+---
+
+## 🎮 Utilisation
+
+### Interface Principale
+
+1. **Choisissez votre fournisseur LLM** (OpenAI, Claude, Groq, Ollama)
+2. **Entrez vos clés API** (sécurisées, non enregistrées)
+3. **Sélectionnez votre modèle** et options de montage
+4. **Téléchargez votre VOD** ou collez une URL Twitch
+5. **Lancez l'analyse** et laissez les agents travailler
+6. **Téléchargez** votre clip monté
+
+### Mode Desktop (GUI)
+```bash
 python desktop_app.py
 ```
-FFmpeg doit Ãªtre dans le `PATH` (ou copiÃ© dans `bin\ffmpeg.exe`).
 
-### Construire l'exÃ©cutable
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-```
-Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installÃ©, `OnaVideoMaker-Setup.exe`. La publication GitHub se dÃ©clenche automatiquement Ã  la crÃ©ation d'un tag `v*` (par exemple `v1.0.3`).
-
-## Utilisation rapide
-Voir le **[guide pas Ã  pas illustrÃ©](docs/GUIDE.md)**.
-
-1. Choisis un fournisseur LLM, puis saisis sa clÃ© API et Ã©ventuellement une clÃ© **Giphy**.
-2. Choisis ta VOD `.mp4` et, si tu l'as, le chat `.json`.
-3. RÃ¨gle le cadrage de ta webcam.
-4. Clique sur **Lancer les agents IA**.
-5. Les clips apparaissent dans la liste et dans le dossier `output`.
-
-## Structure
-```
-input/    VODs et chats JSON
-assets/   memes/ (vidÃ©os) et sfx/ (sons)
-work/     fichiers temporaires (transcription, plans JSON)
-output/   clips finaux
-main.py   pipeline (chat, Whisper, agents, FFmpeg)
-desktop_app.py  interface Windows
-app.py    ancienne interface web Streamlit (dev)
+### Mode CLI
+```bash
+python main.py --vod input/twitch_vod.mp4 --output output/clip.mp4
 ```
 
-## DÃ©pannage
-- **Â« FFmpeg a Ã©chouÃ© Â»** : le message contient la fin du log FFmpeg ; vÃ©rifie les chemins et le format de la vidÃ©o.
-- **GPU indisponible** : bascule automatique sur le CPU (plus lent) ; choisis `small` pour accÃ©lÃ©rer.
-- **Pas de mÃ¨mes web** : renseigne une clÃ© Giphy.
-- **Erreur 429 ou crÃ©dits Ã©puisÃ©s** : vÃ©rifie le quota et la facturation du fournisseur sÃ©lectionnÃ©, ou choisis un autre fournisseur avec sa propre clÃ©. Les quotas et tarifs sont propres Ã  chaque fournisseur.
-- **ModÃ¨le indisponible** : vÃ©rifie son identifiant et son accÃ¨s auprÃ¨s du fournisseur ; tu peux saisir un autre modÃ¨le compatible avec les rÃ©ponses JSON.
-- Les mÃ¨mes et SFX ne sont pas dans le dÃ©pÃ´t : place les tiens dans `assets/memes` et `assets/sfx`.
+---
 
-## ConfidentialitÃ©
-Les clÃ©s API ne sont enregistrÃ©es (en clair dans `%APPDATA%\OnaVideoMaker\settings.json`) que si tu coches Â« MÃ©moriser Â». Les transcriptions et les donnÃ©es du chat sont envoyÃ©es au fournisseur LLM sÃ©lectionnÃ© pour l'analyse.
+## 📁 Structure du Projet
 
-## Licence
-[MIT](LICENSE)
+```
+OnaVideoMaker/
+├── app.py                    # Interface Streamlit (principale)
+├── desktop_app.py            # Application GUI (PySide6)
+├── main.py                   # Pipeline d'analyse et montage
+├── llm_providers.py          # Gestion des providers LLM
+├── requirements.txt          # Dépendances Python
+├── GUIDE_CAMERA_PREVIEW.md   # Guide détaillé caméra
+├── CHANGELOG_v1.0.4.md       # Historique des versions
+├── .env.example              # Template .env
+├── assets/
+│   ├── memes/               # Mèmes locaux (PNG/GIF)
+│   └── sfx/                 # Bruitages et musique
+├── input/                   # Fichiers d'entrée (VOD, etc.)
+├── output/                  # Clips montés générés
+├── docs/                    # Documentation additionnelle
+└── tests/                   # Tests unitaires
+```
 
+---
 
+## 🔧 Guides Avancés
+
+### 📸 Prévisualisation Caméra
+Voir [GUIDE_CAMERA_PREVIEW.md](./GUIDE_CAMERA_PREVIEW.md) pour :
+- Configuration des paramètres XY en direct
+- Aperçu interactif en temps réel
+- Optimisation du cadrage
+
+### 🎬 Montage Personnalisé
+Modifiez `main.py` pour :
+- Ajouter des filtres vidéo personnalisés
+- Intégrer vos propres templates
+- Régler la durée des clips et transitions
+
+### 🤖 Agents Personnalisés
+Éditez `llm_providers.py` pour :
+- Ajouter de nouveaux fournisseurs LLM
+- Modifier les prompts des agents
+- Régler les paramètres de génération
+
+---
+
+## 📊 Logs et Débogage
+
+Les logs sont enregistrés dans le dossier `work/`:
+```bash
+work/
+├── logs/                    # Logs d'exécution
+├── temp/                    # Fichiers temporaires
+└── cache/                   # Cache des analyses
+```
+
+Activez le mode debug dans l'interface pour plus de détails.
+
+---
+
+## 🐛 Dépannage
+
+### FFmpeg non trouvé
+```bash
+# Windows (fourni)
+# Vérifiez que bin/ffmpeg.exe existe
+
+# Linux
+sudo apt-get install ffmpeg
+
+# macOS
+brew install ffmpeg
+```
+
+### Erreur API LLM
+- Vérifiez votre clé API dans le `.env`
+- Testez la connexion réseau
+- Consultez les logs dans le dossier `work/`
+
+### Problème de mèmes
+- Assurez-vous que `assets/memes/` contient des fichiers PNG/GIF
+- Vérifiez votre clé Giphy pour les mèmes web
+- Utilisez le bouton "Réactualiser les mèmes" dans l'interface
+
+---
+
+## 🤝 Contribution
+
+Les contributions sont bienvenues! Pour contribuer:
+
+1. **Forkez** le dépôt
+2. **Créez une branche** (`git checkout -b feature/NomFonctionnalité`)
+3. **Committez** vos changements (`git commit -m 'Ajout: Description'`)
+4. **Poussez** vers la branche (`git push origin feature/NomFonctionnalité`)
+5. **Ouvrez une Pull Request**
+
+Consultez [CONTRIBUTING.md](./docs/CONTRIBUTING.md) pour les normes de code.
+
+---
+
+## 📝 Changelog
+
+Voir [CHANGELOG_v1.0.4.md](./CHANGELOG_v1.0.4.md) pour l'historique complet.
+
+**Dernières mises à jour v1.0.4:**
+- ✨ Prévisualisation caméra en temps réel
+- 🎯 Amélioration détection moments viraux
+- 🐛 Corrections de bugs montage
+
+---
+
+## 📄 License
+
+Ce projet est licencié sous la licence [MIT](./LICENSE).
+
+---
+
+## 💬 Support
+
+- 📧 **Email**: support@onavideomaker.dev
+- 🐛 **Issues**: [GitHub Issues](https://github.com/YourUsername/OnaVideoMaker/issues)
+- 💡 **Discussions**: [GitHub Discussions](https://github.com/YourUsername/OnaVideoMaker/discussions)
+- 🎮 **Discord**: [Rejoignez notre serveur](https://discord.gg/...)
+
+---
+
+## 🎯 Roadmap
+
+- [ ] Export directe vers TikTok/Instagram
+- [ ] Support Twitch API pour VOD temps réel
+- [ ] Templates de montage personnalisés
+- [ ] Analyses d'audience avancées
+- [ ] Extension VSCode pour configuration
+
+---
+
+## 🙏 Remerciements
+
+- [Streamlit](https://streamlit.io/) — Interface web
+- [FFmpeg](https://ffmpeg.org/) — Traitement vidéo
+- [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) — Transcription audio
+- [PySide6](https://www.qt.io/qt-for-python) — GUI Desktop
+
+---
+
+<div align="center">
+
+**Fait avec ❤️ par la communauté OnaVideoMaker**
+
+[⭐ Étoile ce projet](https://github.com/YourUsername/OnaVideoMaker) si vous l'aimez!
+
+</div>

@@ -1,17 +1,67 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.so
+.Python
 build/
+develop-eggs/
 dist/
-*.spec
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environments
+venv/
+ENV/
+env/
+
+# IDE
 .vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Project specific
 work/
 output/
 input/*
 !input/.gitkeep
 bin/ffmpeg.exe
+bin/*.exe
+
+# Assets
 assets/memes/*
 assets/sfx/*
 !assets/memes/.gitkeep
 !assets/sfx/.gitkeep
+
+# Configuration
 settings.json
 .env
+.env.local
+*.log
+
+# Build tools
+*.spec
+OnaVideoMaker.spec
+build.ps1
+
+# Installer
+installer.iss
+dist/
+
+# Cache
+*.cache
+.cache/
