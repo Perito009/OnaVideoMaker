@@ -46,21 +46,103 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def run_ffmpeg(cmd: list[str]) -> None:
     """Exécute FFmpeg et remonte la fin du log d'erreur en cas d'échec."""
+    global FFMPEG
     cmd = [FFMPEG if c == "ffmpeg" else c for c in cmd[:1]] + cmd[1:]
     proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           creationflags=_NO_WINDOW)
+    if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and Path(cmd[0]) == _bundled_ffmpeg:
+        alternative = shutil.which("ffmpeg")
+        if alternative and os.path.normcase(os.path.realpath(alternative)) != os.path.normcase(os.path.realpath(cmd[0])):
+            print("[FFmpeg] La version fournie ne démarre pas (bibliothèque manquante). "
+                  f"Utilisation de la version installée : {alternative}")
+            cmd[0] = alternative
+            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  creationflags=_NO_WINDOW)
+            if proc.returncode == 0:
+                FFMPEG = alternative
     if proc.returncode != 0:
         tail = proc.stderr.decode("utf-8", errors="replace")[-1500:]
+        if (proc.returncode & 0xFFFFFFFF) == 0xC0000135:
+            tail = "Une bibliothèque nécessaire à FFmpeg est introuvable. Installez une version autonome de FFmpeg."
         raise RuntimeError(f"FFmpeg a échoué (code {proc.returncode}) :\n{tail}")
 
-# Clés API (définies via variables d'environnement ou injectées par app.py)
+# Clés API (définies via variables d'environnement ou injectées par l'interface)
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY") or "placeholder")
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
 # Coordonnées de recadrage sur ta source 1920x1080 : "largeur:hauteur:x:y"
-FACECAM_CROP = "360:270:1540:20"
-GAMEPLAY_CROP = "1920:1080:0:0"
+FACECAM_CROP = "iw*0.17188:ih*0.25926:iw*0.6875:ih*0.74074"
+GAMEPLAY_CROP = "iw:ih:0:0"
+
+
+def _clamped_crop(spec: str) -> str:
+    """Borne un recadrage w:h:x:y aux dimensions réelles de la vidéo source."""
+    try:
+        w, h, x, y = (float(v) for v in spec.split(":"))
+    except ValueError:
+        return spec  # expressions relatives (iw, ih…) déjà indépendantes de la résolution
+    return (f"w='min({w:g},iw)':h='min({h:g},ih)':"
+            f"x='min({x:g},iw-ow)':y='min({y:g},ih-oh)'")
+
+
+def detect_facecam(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
+    """Repère la webcam (visage) dans un coin de la vidéo.
+
+    Retourne {"cam_w", "cam_h", "cam_x", "cam_y"} sur une base 1920x1080, ou None si rien de fiable n'est trouvé.
+    """
+    import numpy as np
+
+    width, height = 320, 180
+    cmd = [FFMPEG, "-v", "error", "-i", str(video_path),
+           "-vf", f"fps=1/{interval},scale={width}:{height}", "-frames:v", str(samples),
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and shutil.which("ffmpeg"):
+        cmd[0] = shutil.which("ffmpeg")
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    frame_size = width * height * 3
+    count = len(proc.stdout) // frame_size
+    if proc.returncode != 0 or count < 3:
+        return None
+    frames = np.frombuffer(proc.stdout[:count * frame_size], np.uint8).reshape(count, height, width, 3).astype(np.float32)
+
+    # Peau en YCbCr, observée de façon persistante : un visage reste au même endroit, pas le décor du jeu
+    r, g, b = frames[..., 0], frames[..., 1], frames[..., 2]
+    cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    skin = (cb > 77) & (cb < 127) & (cr > 133) & (cr < 173) & (luma > 60)
+    freq = skin.mean(axis=0)
+
+    corner_w, corner_h = int(width * 0.4), int(height * 0.55)
+    corners = {
+        "haut-gauche": (0, 0), "haut-droite": (width - corner_w, 0),
+        "bas-gauche": (0, height - corner_h), "bas-droite": (width - corner_w, height - corner_h),
+    }
+    best = None
+    for name, (cx, cy) in corners.items():
+        region = freq[cy:cy + corner_h, cx:cx + corner_w] > 0.6
+        score = int(region.sum())
+        if best is None or score > best[0]:
+            best = (score, cx, cy, region)
+    score, cx, cy, region = best
+    if score < width * height * 0.003:
+        return None
+
+    ys, xs = np.nonzero(region)
+    x0, x1 = np.percentile(xs, [15, 85]) + cx
+    y0, y1 = np.percentile(ys, [15, 85]) + cy
+    # Cadre au format de la zone webcam du montage (1080x624), avec marge autour du visage
+    cam_w = max(x1 - x0, 1) * 2.2
+    cam_h = cam_w * 624 / 1080
+    center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
+    cam_w, cam_h = min(cam_w, width), min(cam_h, height)
+    x = min(max(center_x - cam_w / 2, 0), width - cam_w)
+    y = min(max(center_y - cam_h / 2, 0), height - cam_h)
+    ratio_x, ratio_y = 1920 / width, 1080 / height
+    return {"cam_w": int(cam_w * ratio_x), "cam_h": int(cam_h * ratio_y),
+            "cam_x": int(x * ratio_x), "cam_y": int(y * ratio_y)}
 
 # Mots / emotes clés indiquant une réaction forte dans le chat
 HYPE_KEYWORDS = {
@@ -483,9 +565,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def get_overlay_coords(position: str, meme_w: int = 320, meme_h: int = 240) -> tuple[str, str]:
     """Retourne les expressions FFmpeg (x, y) sur une toile 1080x1920."""
     positions = {
-        "bottom_right": (f"{1080 - meme_w - 40}", f"{1920 - meme_h - 140}"),
-        "top_right": (f"{1080 - meme_w - 40}", "640"),
-        "bottom_left": ("40", f"{1920 - meme_h - 140}"),
+        "bottom_right": ("W-w-40", "H-h-140"),
+        "top_right": ("W-w-40", "640"),
+        "bottom_left": ("40", "H-h-140"),
     }
     return positions.get(position, positions["bottom_right"])
 
@@ -594,16 +676,20 @@ def render_clip_with_ffmpeg(
         else:
             cam_zoom_expr = f"if(between(t,{z_start:.2f},{z_end:.2f}),{scale:.2f},{cam_zoom_expr})"
 
+    cam_zoom = (f",scale=w='trunc(iw*({cam_zoom_expr})/2)*2':h='trunc(ih*({cam_zoom_expr})/2)*2':eval=frame,"
+                "crop=1080:624:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
+    game_zoom = (f",scale=w='trunc(iw*({game_zoom_expr})/2)*2':h='trunc(ih*({game_zoom_expr})/2)*2':eval=frame,"
+                 "crop=1080:1296:(iw-ow)/2:(ih-oh)/2") if game_zoom_expr != "1.0" else ""
     filter_parts = [
-        f"[0:v]crop={FACECAM_CROP},crop=iw/({cam_zoom_expr}):ih/({cam_zoom_expr}):(iw-ow)/2:(ih-oh)/2,"
-        f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624[cam];",
-        f"[0:v]crop={GAMEPLAY_CROP},crop=iw/({game_zoom_expr}):ih/({game_zoom_expr}):(iw-ow)/2:(ih-oh)/2,"
-        f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296[game];",
+        f"[0:v]crop={_clamped_crop(FACECAM_CROP)},"
+        f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom}[cam]",
+        f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
+        f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom}[game]",
         f"[cam][game]vstack=inputs=2[base_v]",
     ]
 
     current_v = "base_v"
-    meme_w, meme_h = 320, 240
+    meme_w, meme_h = 640, 480
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:
             x_expr, y_expr = get_overlay_coords(ov["position"], meme_w, meme_h)
@@ -611,9 +697,10 @@ def render_clip_with_ffmpeg(
             end_t = start_t + ov["duration"]
             m_scaled = f"m_scaled_{idx}"
             next_v = f"v_ov_{idx}"
+            # Le mème démarre à son instant d'affichage (sinon il est déjà terminé quand on en a besoin).
             filter_parts.append(
                 f"[{ov['meme_idx']}:v]scale={meme_w}:{meme_h}:force_original_aspect_ratio=decrease,"
-                f"pad={meme_w}:{meme_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,format=yuva420p[{m_scaled}];"
+                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{start_t:.2f}/TB[{m_scaled}];"
                 f"[{current_v}][{m_scaled}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_t:.2f},{end_t:.2f})':eof_action=pass[{next_v}]"
             )
             current_v = next_v
@@ -634,7 +721,7 @@ def render_clip_with_ffmpeg(
 
     if len(sfx_streams) > 1:
         filter_parts.append(
-            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:dropout_transition=2[aout]"
+            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:dropout_transition=2:normalize=0[aout]"
         )
         audio_maps = ["-map", "[aout]"]
     else:

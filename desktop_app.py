@@ -189,6 +189,7 @@ class Worker(QObject):
     progress = Signal(int)
     clip_done = Signal(str)
     finished = Signal(bool, str)
+    cam_detected = Signal(dict)
 
     def __init__(self, video: Path, chat: Path | None, cfg: dict):
         super().__init__()
@@ -209,7 +210,18 @@ class Worker(QObject):
             cfg = self.cfg
             llm_client = create_client(cfg["provider"], cfg["llm_key"])
             pipeline.GIPHY_API_KEY = cfg["giphy_key"]
-            pipeline.FACECAM_CROP = f"{cfg['cam_w']}:{cfg['cam_h']}:{cfg['cam_x']}:{cfg['cam_y']}"
+            if cfg.get("auto_cam"):
+                self.log.emit("Détection automatique de la webcam…")
+                detected = pipeline.detect_facecam(self.video)
+                if detected:
+                    cfg.update(detected)
+                    self.cam_detected.emit(detected)
+                    self.log.emit("Webcam détectée : {cam_w}x{cam_h} en ({cam_x}, {cam_y}).".format(**detected))
+                else:
+                    self.log.emit("Webcam non détectée : utilisation des réglages manuels.")
+            # Les réglages sont exprimés sur une base 1920x1080 ; on les rend indépendants de la résolution réelle.
+            pipeline.FACECAM_CROP = (f"iw*{cfg['cam_w'] / 1920:.5f}:ih*{cfg['cam_h'] / 1080:.5f}:"
+                                     f"iw*{cfg['cam_x'] / 1920:.5f}:ih*{cfg['cam_y'] / 1080:.5f}")
 
             self.log.emit("Étape 1/4 : analyse du chat")
             peaks = pipeline.detect_chat_peaks(self.chat)
@@ -323,10 +335,15 @@ class MainWindow(QMainWindow):
         form.addRow("Matériel", self.device)
         form.addRow("Cœurs CPU Whisper", self.cpu_threads)
 
+        self.auto_cam = QCheckBox("Détecter automatiquement la webcam")
+        self.auto_cam.setToolTip("Repère le visage dans la vidéo au lancement. Décoche pour régler la zone à la main.")
+        self.auto_cam.setChecked(bool(self.settings.get("auto_cam", False)))
+        form.addRow("", self.auto_cam)
+
         self.cam = {}
         self.camera_preview_dialog = None
-        for key, label, default, hi in (("cam_w", "Webcam largeur", 360, 1920), ("cam_h", "Webcam hauteur", 270, 1080),
-                                        ("cam_x", "Webcam X", 1540, 1920), ("cam_y", "Webcam Y", 20, 1080)):
+        for key, label, default, hi in (("cam_w", "Webcam largeur", 330, 1920), ("cam_h", "Webcam hauteur", 280, 1080),
+                                        ("cam_x", "Webcam X", 1320, 1920), ("cam_y", "Webcam Y", 800, 1080)):
             sb = QSpinBox()
             sb.setRange(0, hi)
             sb.setSingleStep(10)
@@ -334,6 +351,8 @@ class MainWindow(QMainWindow):
             sb.valueChanged.connect(self._on_camera_value_changed)
             self.cam[key] = sb
             form.addRow(label, sb)
+        self.auto_cam.toggled.connect(self._on_auto_cam_toggled)
+        self._on_auto_cam_toggled(self.auto_cam.isChecked())
 
         btn_camera_preview = QPushButton("👁 Prévisualiser la caméra")
         btn_camera_preview.setToolTip("Affiche un aperçu de la position de votre caméra")
@@ -448,6 +467,14 @@ class MainWindow(QMainWindow):
         self.model.clear()
         self.model.addItems(PROVIDERS[provider]["models"])
         self.model.setCurrentText(self._llm_models.get(provider, PROVIDERS[provider]["models"][0]))
+
+    def _on_auto_cam_toggled(self, checked: bool) -> None:
+        for sb in self.cam.values():
+            sb.setEnabled(not checked)
+
+    def _apply_detected_cam(self, values: dict) -> None:
+        for key, value in values.items():
+            self.cam[key].setValue(value)
 
     def _on_camera_value_changed(self) -> None:
         """Met à jour l'aperçu de la caméra en temps réel."""
@@ -598,6 +625,7 @@ class MainWindow(QMainWindow):
             "device": self.device.currentText(),
             "whisper_size": self.whisper.currentText(),
             "cpu_threads": self.cpu_threads.value(),
+            "auto_cam": self.auto_cam.isChecked(),
             **{k: sb.value() for k, sb in self.cam.items()},
         }
         keep = {k: v for k, v in cfg.items() if k not in ("llm_key", "giphy_key")}
@@ -621,6 +649,7 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.log.connect(self.logs.appendPlainText)
+        self.worker.cam_detected.connect(self._apply_detected_cam)
         self.worker.progress.connect(self._update_progress)
         self.worker.clip_done.connect(self._add_result)
         self.worker.finished.connect(self._finished)

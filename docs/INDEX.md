@@ -35,7 +35,7 @@ Bienvenue dans la documentation complète d'OnaVideoMaker! 🎬
 
 3. **Lancez l'application**
    ```bash
-   streamlit run app.py
+   python desktop_app.py
    ```
 
 Voir [README.md](../README.md) pour plus de détails.

@@ -20,6 +20,11 @@ FFmpeg not found. Please install FFmpeg or add it to your PATH.
 - Si absent, téléchargez depuis [ffmpeg.org](https://ffmpeg.org/download.html)
 - Placez dans le dossier `bin/`
 
+Si FFmpeg échoue avec le code `3221225781` (`0xC0000135`), une bibliothèque
+nécessaire est absente. L'application essaie alors la version installée dans le
+`PATH`. Pour construire une release, remplacez `bin/ffmpeg.exe` par une version
+Windows autonome et vérifiez qu'elle démarre avec `bin\ffmpeg.exe -version`.
+
 **Linux:**
 ```bash
 sudo apt-get update
@@ -62,7 +67,7 @@ Invalid API key: OpenAI API key is invalid or expired
 
 **Erreur:**
 ```
-ModuleNotFoundError: No module named 'streamlit'
+ModuleNotFoundError: No module named 'PySide6'
 ```
 
 **Solution:**
@@ -96,7 +101,7 @@ pip install --upgrade pip
 
 3. Redémarrez l'application
    ```bash
-   streamlit run app.py
+   python desktop_app.py
    ```
 
 4. Vérifiez les paramètres caméra (doivent être entre 0-1920)
@@ -163,10 +168,7 @@ pip install --upgrade pip
 **Solution:**
 
 1. **Utilisez un modèle plus rapide:**
-   - Dans `app.py`, changez:
-     ```python
-     model = WhisperModel("base")  # Au lieu de "small"
-     ```
+   - Sélectionnez un modèle plus léger dans l'interface Windows.
 
 2. **Activez CUDA** (si GPU disponible):
    ```bash

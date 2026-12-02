@@ -28,9 +28,10 @@
 
 ### 🔗 **Intégrations LLM**
 - OpenAI (GPT-4, GPT-4o)
-- Anthropic Claude
 - Groq
-- Ollama (local)
+- Mistral AI
+- Google Gemini
+- DeepSeek
 
 ---
 
@@ -72,7 +73,7 @@
 
 5. **Lancez l'application**
    ```bash
-   streamlit run app.py
+   python desktop_app.py
    ```
 
 ---
@@ -85,6 +86,7 @@
 OPENAI_API_KEY=sk-...
 ANTHROPIC_API_KEY=sk-ant-...
 GROQ_API_KEY=gsk_...
+MISTRAL_API_KEY=...
 
 # Giphy (Optionnel — pour les mèmes web)
 GIPHY_API_KEY=dc...
@@ -108,7 +110,7 @@ Configurables dans l'interface gauche:
 
 ### Interface Principale
 
-1. **Choisissez votre fournisseur LLM** (OpenAI, Claude, Groq, Ollama)
+1. **Choisissez votre fournisseur LLM** (OpenAI, Groq, Mistral AI, Google Gemini ou DeepSeek)
 2. **Entrez vos clés API** (sécurisées, non enregistrées)
 3. **Sélectionnez votre modèle** et options de montage
 4. **Téléchargez votre VOD** ou collez une URL Twitch
@@ -131,8 +133,7 @@ python main.py --vod input/twitch_vod.mp4 --output output/clip.mp4
 
 ```
 OnaVideoMaker/
-├── app.py                    # Interface Streamlit (principale)
-├── desktop_app.py            # Application GUI (PySide6)
+├── desktop_app.py            # Interface Windows (PySide6)
 ├── main.py                   # Pipeline d'analyse et montage
 ├── llm_providers.py          # Gestion des providers LLM
 ├── requirements.txt          # Dépendances Python
@@ -264,7 +265,6 @@ Ce projet est licencié sous la licence [MIT](./LICENSE).
 
 ## 🙏 Remerciements
 
-- [Streamlit](https://streamlit.io/) — Interface web
 - [FFmpeg](https://ffmpeg.org/) — Traitement vidéo
 - [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) — Transcription audio
 - [PySide6](https://www.qt.io/qt-for-python) — GUI Desktop

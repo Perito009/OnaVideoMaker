@@ -125,7 +125,7 @@ grep -v '^#' .env | grep API
 
 ### 2️⃣ Lancement
 ```bash
-streamlit run app.py
+python desktop_app.py
 ```
 
 ### 3️⃣ Configuration

@@ -13,6 +13,11 @@ PROVIDERS = {
         "env_key": "GROQ_API_KEY",
         "models": ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-20b"),
     },
+    "Mistral AI": {
+        "base_url": "https://api.mistral.ai/v1",
+        "env_key": "MISTRAL_API_KEY",
+        "models": ("mistral-small-latest", "mistral-large-latest"),
+    },
     "Google Gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "env_key": "GEMINI_API_KEY",

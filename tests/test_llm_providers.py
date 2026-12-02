@@ -74,6 +74,8 @@ def test_worker_routes_both_agents_to_selected_provider(provider, tmp_path, monk
     assert len(requests) == 2
     for request in requests:
         assert str(request.url) == llm_providers.PROVIDERS[provider]["base_url"].rstrip("/") + "/chat/completions"
+        if provider == "Mistral AI":
+            assert str(request.url) == "https://api.mistral.ai/v1/chat/completions"
         assert request.headers["authorization"] == "Bearer test-key"
         body = json.loads(request.content)
         assert body["model"] == cfg["model"]
@@ -96,6 +98,20 @@ def test_provider_keys_and_models_do_not_cross(window):
     window.provider.setCurrentText("Groq")
     assert window.llm_key.text() == "groq-key"
     assert window.model.currentText() == "custom-groq"
+
+
+def test_mistral_selection_loads_environment_key_and_preserves_provider_keys(window, monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mistral-key")
+    window.llm_key.setText("openai-key")
+    window.provider.setCurrentText("Mistral AI")
+    assert window.provider.currentText() == "Mistral AI"
+    assert window.llm_key.text() == "mistral-key"
+    assert window.model.currentText() == "mistral-small-latest"
+    window.llm_key.setText("updated-mistral-key")
+    window.provider.setCurrentText("OpenAI")
+    assert window.llm_key.text() == "openai-key"
+    window.provider.setCurrentText("Mistral AI")
+    assert window.llm_key.text() == "updated-mistral-key"
 
 
 @pytest.mark.parametrize("remember", [False, True])
@@ -168,36 +184,68 @@ def test_rejects_unknown_provider_and_empty_key():
         llm_providers.create_client("Groq", "  ")
 
 
-def test_streamlit_provider_switch_preserves_separate_keys(monkeypatch):
-    from streamlit.testing.v1 import AppTest
+def test_ffmpeg_retries_with_installed_version_when_bundled_dll_is_missing(tmp_path, monkeypatch, capsys):
+    bundled = tmp_path / "bin" / "ffmpeg.exe"
+    installed = tmp_path / "installed" / "ffmpeg.exe"
+    monkeypatch.setattr(pipeline, "_bundled_ffmpeg", bundled)
+    monkeypatch.setattr(pipeline, "FFMPEG", str(bundled))
+    monkeypatch.setattr(pipeline.shutil, "which", lambda name: str(installed))
+    calls = []
 
-    for config in llm_providers.PROVIDERS.values():
-        monkeypatch.delenv(config["env_key"], raising=False)
-    app = AppTest.from_file("app.py").run()
-    assert not app.exception
-    app.text_input(key="llm_key_OpenAI").set_value("openai-key").run()
-    app.selectbox(key="llm_provider").select("Groq").run()
-    assert app.text_input(key="llm_key_Groq").value == ""
-    assert app.selectbox(key="llm_model_Groq").value == llm_providers.PROVIDERS["Groq"]["models"][0]
-    app.text_input(key="llm_key_Groq").set_value("groq-key").run()
-    app.selectbox(key="llm_provider").select("OpenAI").run()
-    assert app.text_input(key="llm_key_OpenAI").value == "openai-key"
-    assert not app.exception
+    def run(cmd, **kwargs):
+        calls.append(cmd.copy())
+        return subprocess.CompletedProcess(cmd, 0xC0000135 if len(calls) == 1 else 0, stderr=b"")
+
+    monkeypatch.setattr(pipeline.subprocess, "run", run)
+    pipeline.run_ffmpeg(["ffmpeg", "-version"])
+    pipeline.run_ffmpeg(["ffmpeg", "-version"])
+    assert [call[0] for call in calls] == [str(bundled), str(installed), str(installed)]
+    assert "bibliothèque manquante" in capsys.readouterr().out
 
 
-def test_worker_renders_video_with_mocked_llm(tmp_path, monkeypatch):
+def test_ffmpeg_reports_missing_dll_without_an_alternative(tmp_path, monkeypatch):
+    bundled = tmp_path / "bin" / "ffmpeg.exe"
+    monkeypatch.setattr(pipeline, "_bundled_ffmpeg", bundled)
+    monkeypatch.setattr(pipeline, "FFMPEG", str(bundled))
+    monkeypatch.setattr(pipeline.shutil, "which", lambda name: None)
+    monkeypatch.setattr(pipeline.subprocess, "run", lambda cmd, **kwargs:
+                        subprocess.CompletedProcess(cmd, 0xC0000135, stderr=b""))
+    with pytest.raises(RuntimeError, match="bibliothèque nécessaire à FFmpeg"):
+        pipeline.run_ffmpeg(["ffmpeg", "-version"])
+
+
+@pytest.mark.parametrize("target", [None, "facecam", "gameplay"])
+@pytest.mark.parametrize("size", ["320x240", "1280x720", "1920x1080"])
+@pytest.mark.parametrize("overlay", [False, True])
+def test_worker_renders_video_with_mocked_llm(tmp_path, monkeypatch, target, size, overlay):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         pytest.skip("FFmpeg absent du PATH")
     video = tmp_path / "input.mp4"
     subprocess.run([
-        ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5",
+        ffmpeg, "-y", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=5",
         "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1",
         "-c:v", "libx264", "-c:a", "aac", str(video),
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    overlays = []
+    if overlay:
+        memes, sfx = tmp_path / "memes", tmp_path / "sfx"
+        memes.mkdir()
+        sfx.mkdir()
+        subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:size=160x120:rate=5",
+                        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(memes / "m.mp4")],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=880", "-t", "0.5",
+                        str(sfx / "s.wav")], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        monkeypatch.setattr(pipeline, "MEMES_DIR", memes)
+        monkeypatch.setattr(pipeline, "SFX_DIR", sfx)
+        overlays = [{"time": 0.2, "duration": 0.6, "position": "bottom_right",
+                     "meme_file": "m.mp4", "sfx_file": "s.wav"}]
     replies = iter([
         {"clips": [{"clip_id": "clip_01", "start_time": 0, "end_time": 1, "hook_title": "Test"}]},
-        {"cuts_to_keep": [{"start": 0, "end": 1}], "zoom_events": [], "overlays": []},
+        {"cuts_to_keep": [{"start": 0, "end": 1}],
+         "zoom_events": ([{"start": 0, "end": 0.5, "scale": 1.15, "target": target}] if target else []),
+         "overlays": overlays},
     ])
 
     def handle(request):
@@ -211,21 +259,50 @@ def test_worker_renders_video_with_mocked_llm(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "GAMEPLAY_CROP", "320:240:0:0")
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [
         {"word": "bonjour", "start": 0, "end": 0.5}
     ])
     worker = desktop_app.Worker(video, None, {
         "provider": "Groq", "llm_key": "test-key", "giphy_key": "",
-        "model": llm_providers.PROVIDERS["Groq"]["models"][0], "cam_w": 320,
-        "cam_h": 240, "cam_x": 0, "cam_y": 0,
+        "model": llm_providers.PROVIDERS["Groq"]["models"][0], "cam_w": 360,
+                "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     finished, clips = [], []
     worker.finished.connect(lambda ok, message: finished.append((ok, message)))
     worker.clip_done.connect(clips.append)
     worker.run()
-    if finished and not finished[0][0] and "No such filter: ''" in finished[0][1]:
-        pytest.xfail("Le graphe FFmpeg préexistant contient des séparateurs de filtres en double.")
     assert finished == [(True, "Terminé !")]
     assert len(clips) == 1 and os.path.getsize(clips[0]) > 0
+
+
+@pytest.mark.parametrize("corner", ["bas-droite", "haut-gauche"])
+def test_detect_facecam_finds_the_face_corner(tmp_path, monkeypatch, corner):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    x, y = (480, 250) if corner == "bas-droite" else (20, 10)
+    video = tmp_path / "input.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        f"color=c=0x203040:s=640x360:r=5,drawbox=x={x}:y={y}:w=110:h=100:color=0xD2A58C:t=fill",
+        "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    cam = pipeline.detect_facecam(video, interval=1)
+    assert cam is not None
+    face_x, face_y = (x + 55) * 3, (y + 50) * 3
+    assert cam["cam_x"] <= face_x <= cam["cam_x"] + cam["cam_w"]
+    assert cam["cam_y"] <= face_y <= cam["cam_y"] + cam["cam_h"]
+
+
+def test_detect_facecam_returns_none_without_a_face(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "input.mp4"
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=0x203040:s=640x360:r=5", "-t", "6",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    assert pipeline.detect_facecam(video, interval=1) is None

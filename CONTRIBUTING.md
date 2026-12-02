@@ -78,11 +78,11 @@ pytest --cov=.  # Avec couverture
 ### Style Python
 - Utilisez **Black** pour le formatage
   ```bash
-  black app.py main.py
+  black desktop_app.py main.py
   ```
 - Vérifiez avec **Flake8**
   ```bash
-  flake8 app.py main.py
+  flake8 desktop_app.py main.py
   ```
 - PEP 8 partout sauf exceptions documentées
 
