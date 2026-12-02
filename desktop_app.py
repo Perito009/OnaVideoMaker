@@ -27,7 +27,7 @@ import main as pipeline  # noqa: E402
 from llm_providers import PROVIDERS, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"

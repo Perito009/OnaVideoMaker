@@ -65,3 +65,7 @@ dist/
 # Cache
 *.cache
 .cache/
+
+bin/*.old
+.buildvenv/
+

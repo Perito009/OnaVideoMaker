@@ -27,8 +27,27 @@ if (-not (Test-Ffmpeg)) {
 if (-not (Test-Ffmpeg)) {
     throw "Le FFmpeg fourni ne démarre pas. Remplacez bin\ffmpeg.exe par une version Windows autonome avant de construire la release."
 }
+
+# Environnement de build isolé (PySide6 pip, comme sur la CI) : évite d'embarquer l'environnement conda
+# et les DLL Qt hors package qui rendent l'exécutable inutilisable.
+if (-not (Test-Path .buildvenv\Scripts\python.exe)) {
+    python -m venv .buildvenv
+    if ($LASTEXITCODE -ne 0) { throw "Création de l'environnement de build impossible" }
+}
+$py = Join-Path $PSScriptRoot ".buildvenv\Scripts\python.exe"
+& $py -m pip install --quiet --disable-pip-version-check -r requirements.txt
+if ($LASTEXITCODE -ne 0) { throw "Installation des dépendances impossible" }
 
-python -m PyInstaller --noconfirm --clean --windowed --name OnaVideoMaker `
+# Python conda : les DLL des modules standard (_ctypes, _ssl, _sqlite3, _bz2, _lzma, pyexpat, zlib)
+# sont hors du dossier DLLs et ne sont pas embarquées automatiquement.
+$basePrefix = (& $py -c "import sys; print(sys.base_prefix)").Trim()
+$ffiArgs = @()
+$condaDlls = "^(ffi-?\d*|libssl-3-x64|libcrypto-3-x64|sqlite3|libbz2|liblzma|libexpat|zlib|zlib-ng2)\.dll$"
+foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $condaDlls })) {
+    $ffiArgs += @("--add-binary", "$($f.FullName);.")
+}
+
+& $py -m PyInstaller --noconfirm --clean --windowed --name OnaVideoMaker @ffiArgs `
     --collect-all faster_whisper --collect-all ctranslate2 `
     --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module streamlit `
     --exclude-module matplotlib --exclude-module tkinter --exclude-module IPython `
