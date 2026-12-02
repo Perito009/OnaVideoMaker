@@ -1,55 +1,56 @@
-# 🎬 OnaVideoMaker
+﻿
+# ðŸŽ¬ OnaVideoMaker
 
-Studio de clipping IA pour streamers Twitch : à partir d'une VOD (et du chat), l'application repère les meilleurs moments, puis monte automatiquement des clips verticaux **9:16** prêts pour TikTok / Shorts / Reels (jump cuts, zooms, mèmes, bruitages, sous-titres).
+Studio de clipping IA pour streamers Twitch : Ã  partir d'une VOD (et du chat), l'application repÃ¨re les meilleurs moments, puis monte automatiquement des clips verticaux **9:16** prÃªts pour TikTok / Shorts / Reels (jump cuts, zooms, mÃ¨mes, bruitages, sous-titres).
 
 ![Interface](docs/img/01-accueil.png)
 
-## Fonctionnalités
-- Détection des **pics d'activité du chat** Twitch (JSON)
-- **Transcription mot à mot** (faster-whisper, GPU ou CPU)
-- **Agent 1 – Détective** : choisit les extraits viraux (20–55 s)
-- **Agent 2 – Monteur** : jump cuts, zooms, mèmes locaux ou Giphy, SFX
-- Fournisseurs LLM au choix : OpenAI, Groq, Google Gemini et DeepSeek, avec modèle personnalisable
-- Rendu **FFmpeg** 1080×1920 : facecam + gameplay + sous-titres
-- Suivi du temps écoulé et estimation du temps restant pendant le traitement
-- Transcription CPU réglable jusqu'à tous les cœurs disponibles, avec progression détaillée des téléchargements de mèmes
-- Vérification des nouvelles versions au démarrage avec accès direct à l'installateur
-- Import rapide des vidéos et chats par glisser-déposer; taille de la VOD affichée avant le traitement
+## FonctionnalitÃ©s
+- DÃ©tection des **pics d'activitÃ© du chat** Twitch (JSON)
+- **Transcription mot Ã  mot** (faster-whisper, GPU ou CPU)
+- **Agent 1 â€“ DÃ©tective** : choisit les extraits viraux (20â€“55 s)
+- **Agent 2 â€“ Monteur** : jump cuts, zooms, mÃ¨mes locaux ou Giphy, SFX
+- Fournisseurs LLM au choix : OpenAI, Groq, Google Gemini et DeepSeek, avec modÃ¨le personnalisable
+- Rendu **FFmpeg** 1080Ã—1920 : facecam + gameplay + sous-titres
+- Suivi du temps Ã©coulÃ© et estimation du temps restant pendant le traitement
+- Transcription CPU rÃ©glable jusqu'Ã  tous les cÅ“urs disponibles, avec progression dÃ©taillÃ©e des tÃ©lÃ©chargements de mÃ¨mes
+- VÃ©rification des nouvelles versions au dÃ©marrage avec accÃ¨s direct Ã  l'installateur
+- Import rapide des vidÃ©os et chats par glisser-dÃ©poser; taille de la VOD affichÃ©e avant le traitement
 - Application Windows native (PySide6), sans Python requis
 
 ## Installation (Windows)
-**[Télécharger OnaVideoMaker pour Windows](https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe)** — lance l'installateur téléchargé et suis les étapes. Aucun Python à installer.
+**[TÃ©lÃ©charger OnaVideoMaker pour Windows](https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe)** â€” lance l'installateur tÃ©lÃ©chargÃ© et suis les Ã©tapes. Aucun Python Ã  installer.
 
-Tes fichiers sont stockés dans `Documents\OnaVideoMaker` (`input`, `output`, `work`, `assets`).
+Tes fichiers sont stockÃ©s dans `Documents\OnaVideoMaker` (`input`, `output`, `work`, `assets`).
 
-Une version portable (à décompresser) est aussi disponible sur la page [Releases](https://github.com/Perito009/OnaVideoMaker/releases).
+Une version portable (Ã  dÃ©compresser) est aussi disponible sur la page [Releases](https://github.com/Perito009/OnaVideoMaker/releases).
 
 ### Depuis les sources
 ```powershell
 pip install -r requirements.txt
 python desktop_app.py
 ```
-FFmpeg doit être dans le `PATH` (ou copié dans `bin\ffmpeg.exe`).
+FFmpeg doit Ãªtre dans le `PATH` (ou copiÃ© dans `bin\ffmpeg.exe`).
 
-### Construire l'exécutable
+### Construire l'exÃ©cutable
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installé, `OnaVideoMaker-Setup.exe`. La publication GitHub se déclenche automatiquement à la création d'un tag `v*` (par exemple `v1.0.3`).
+Produit `dist\OnaVideoMaker\OnaVideoMaker.exe`, un ZIP et, si [Inno Setup](https://jrsoftware.org/isinfo.php) est installÃ©, `OnaVideoMaker-Setup.exe`. La publication GitHub se dÃ©clenche automatiquement Ã  la crÃ©ation d'un tag `v*` (par exemple `v1.0.3`).
 
 ## Utilisation rapide
-Voir le **[guide pas à pas illustré](docs/GUIDE.md)**.
+Voir le **[guide pas Ã  pas illustrÃ©](docs/GUIDE.md)**.
 
-1. Choisis un fournisseur LLM, puis saisis sa clé API et éventuellement une clé **Giphy**.
+1. Choisis un fournisseur LLM, puis saisis sa clÃ© API et Ã©ventuellement une clÃ© **Giphy**.
 2. Choisis ta VOD `.mp4` et, si tu l'as, le chat `.json`.
-3. Règle le cadrage de ta webcam.
+3. RÃ¨gle le cadrage de ta webcam.
 4. Clique sur **Lancer les agents IA**.
 5. Les clips apparaissent dans la liste et dans le dossier `output`.
 
 ## Structure
 ```
 input/    VODs et chats JSON
-assets/   memes/ (vidéos) et sfx/ (sons)
+assets/   memes/ (vidÃ©os) et sfx/ (sons)
 work/     fichiers temporaires (transcription, plans JSON)
 output/   clips finaux
 main.py   pipeline (chat, Whisper, agents, FFmpeg)
@@ -57,16 +58,18 @@ desktop_app.py  interface Windows
 app.py    ancienne interface web Streamlit (dev)
 ```
 
-## Dépannage
-- **« FFmpeg a échoué »** : le message contient la fin du log FFmpeg ; vérifie les chemins et le format de la vidéo.
-- **GPU indisponible** : bascule automatique sur le CPU (plus lent) ; choisis `small` pour accélérer.
-- **Pas de mèmes web** : renseigne une clé Giphy.
-- **Erreur 429 ou crédits épuisés** : vérifie le quota et la facturation du fournisseur sélectionné, ou choisis un autre fournisseur avec sa propre clé. Les quotas et tarifs sont propres à chaque fournisseur.
-- **Modèle indisponible** : vérifie son identifiant et son accès auprès du fournisseur ; tu peux saisir un autre modèle compatible avec les réponses JSON.
-- Les mèmes et SFX ne sont pas dans le dépôt : place les tiens dans `assets/memes` et `assets/sfx`.
+## DÃ©pannage
+- **Â« FFmpeg a Ã©chouÃ© Â»** : le message contient la fin du log FFmpeg ; vÃ©rifie les chemins et le format de la vidÃ©o.
+- **GPU indisponible** : bascule automatique sur le CPU (plus lent) ; choisis `small` pour accÃ©lÃ©rer.
+- **Pas de mÃ¨mes web** : renseigne une clÃ© Giphy.
+- **Erreur 429 ou crÃ©dits Ã©puisÃ©s** : vÃ©rifie le quota et la facturation du fournisseur sÃ©lectionnÃ©, ou choisis un autre fournisseur avec sa propre clÃ©. Les quotas et tarifs sont propres Ã  chaque fournisseur.
+- **ModÃ¨le indisponible** : vÃ©rifie son identifiant et son accÃ¨s auprÃ¨s du fournisseur ; tu peux saisir un autre modÃ¨le compatible avec les rÃ©ponses JSON.
+- Les mÃ¨mes et SFX ne sont pas dans le dÃ©pÃ´t : place les tiens dans `assets/memes` et `assets/sfx`.
 
-## Confidentialité
-Les clés API ne sont enregistrées (en clair dans `%APPDATA%\OnaVideoMaker\settings.json`) que si tu coches « Mémoriser ». Les transcriptions et les données du chat sont envoyées au fournisseur LLM sélectionné pour l'analyse.
+## ConfidentialitÃ©
+Les clÃ©s API ne sont enregistrÃ©es (en clair dans `%APPDATA%\OnaVideoMaker\settings.json`) que si tu coches Â« MÃ©moriser Â». Les transcriptions et les donnÃ©es du chat sont envoyÃ©es au fournisseur LLM sÃ©lectionnÃ© pour l'analyse.
 
 ## Licence
 [MIT](LICENSE)
+
+

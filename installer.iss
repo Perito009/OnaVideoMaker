@@ -1,3 +1,4 @@
+﻿
 [Setup]
 AppName=OnaVideoMaker
 AppVersion=1.0.3
@@ -18,3 +19,5 @@ Name: "{autodesktop}\OnaVideoMaker"; Filename: "{app}\OnaVideoMaker.exe"
 
 [Run]
 Filename: "{app}\OnaVideoMaker.exe"; Description: "Lancer OnaVideoMaker"; Flags: postinstall nowait skipifsilent
+
+

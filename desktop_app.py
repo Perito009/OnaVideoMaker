@@ -9,11 +9,12 @@ from pathlib import Path
 
 import requests
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QScrollArea, QDialog, QDialogButtonBox,
 )
 
 # Doit rester AVANT l'import du pipeline : en mode fenêtré sys.stdout peut être None
@@ -26,7 +27,7 @@ import main as pipeline  # noqa: E402
 from llm_providers import PROVIDERS, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
@@ -126,6 +127,61 @@ def _is_newer_version(candidate: str, current: str) -> bool:
 
 class Cancelled(Exception):
     pass
+
+
+class CameraPreviewDialog(QDialog):
+    """Fenêtre de prévisualisation de la caméra avec représentation visuelle."""
+    
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Prévisualisation de la position caméra")
+        self.setStyleSheet("""
+            QDialog { background: #111827; }
+            QLabel { color: #e5e7eb; }
+        """)
+        
+        layout = QVBoxLayout(self)
+        layout.setSpacing(15)
+        
+        self.canvas = QLabel()
+        self.canvas.setMinimumSize(600, 450)
+        self.canvas.setStyleSheet("background: #000; border: 1px solid #444;")
+        self.canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.canvas)
+        
+        info_label = QLabel("Représentation de la position de votre caméra (en blanc) sur votre video 1920x1080")
+        info_label.setStyleSheet("color: #9ca3af; font-size: 11px;")
+        layout.addWidget(info_label)
+        
+        ok_btn = QPushButton("Fermer")
+        ok_btn.clicked.connect(self.accept)
+        layout.addWidget(ok_btn)
+        
+        self.setGeometry(100, 100, 700, 550)
+    
+    def update_preview(self, cam_w: int, cam_h: int, cam_x: int, cam_y: int):
+        """Génère et affiche un aperçu de la caméra."""
+        from PySide6.QtGui import QPainter, QColor, QBrush, QPen
+        
+        pixmap = QPixmap(600, 450)
+        pixmap.fill(QColor("#000000"))
+        
+        scale_x = 600 / 1920
+        scale_y = 450 / 1080
+        
+        x = cam_x * scale_x
+        y = cam_y * scale_y
+        w = cam_w * scale_x
+        h = cam_h * scale_y
+        
+        painter = QPainter(pixmap)
+        painter.fillRect(int(x), int(y), int(w), int(h), QBrush(QColor("#ffffff")))
+        pen = QPen(QColor("#00ff00"), 2)
+        painter.setPen(pen)
+        painter.drawRect(int(x), int(y), int(w), int(h))
+        painter.end()
+        
+        self.canvas.setPixmap(pixmap)
 
 
 class Worker(QObject):
@@ -268,14 +324,21 @@ class MainWindow(QMainWindow):
         form.addRow("Cœurs CPU Whisper", self.cpu_threads)
 
         self.cam = {}
+        self.camera_preview_dialog = None
         for key, label, default, hi in (("cam_w", "Webcam largeur", 360, 1920), ("cam_h", "Webcam hauteur", 270, 1080),
                                         ("cam_x", "Webcam X", 1540, 1920), ("cam_y", "Webcam Y", 20, 1080)):
             sb = QSpinBox()
             sb.setRange(0, hi)
             sb.setSingleStep(10)
             sb.setValue(int(self.settings.get(key, default)))
+            sb.valueChanged.connect(self._on_camera_value_changed)
             self.cam[key] = sb
             form.addRow(label, sb)
+
+        btn_camera_preview = QPushButton("👁 Prévisualiser la caméra")
+        btn_camera_preview.setToolTip("Affiche un aperçu de la position de votre caméra")
+        btn_camera_preview.clicked.connect(self._show_camera_preview)
+        form.addRow(btn_camera_preview)
 
         btn_assets = QPushButton("Ouvrir le dossier des mèmes / SFX")
         btn_assets.clicked.connect(lambda: self._open(pipeline.MEMES_DIR.parent))
@@ -341,25 +404,35 @@ class MainWindow(QMainWindow):
         self.elapsed_timer.timeout.connect(self._update_elapsed)
         self._started_at = 0.0
         self.setStyleSheet("""
-            QWidget { background: #111827; color: #e5e7eb; font-size: 13px; }
-            QGroupBox { background: #172033; border: 1px solid #29364d; border-radius: 12px;
+            QWidget { background: #0f172a; color: #e2e8f0; font-size: 13px; font-family: 'Segoe UI', Arial; }
+            QGroupBox { background: #1e293b; border: 1px solid #334155; border-radius: 12px;
                         margin-top: 12px; padding: 14px 10px 10px; font-weight: 600; }
-            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #a5b4fc; }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #93c5fd; }
             QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
-                background: #0b1220; border: 1px solid #344158; border-radius: 7px; padding: 7px;
-                selection-background-color: #6366f1;
+                background: #0f172a; border: 1px solid #334155; border-radius: 7px; padding: 8px;
+                selection-background-color: #3b82f6; color: #e2e8f0;
             }
-            QPushButton { background: #29364d; border: 0; border-radius: 7px; padding: 9px 12px; }
-            QPushButton:hover { background: #3b4b66; }
-            QPushButton:disabled { color: #778198; background: #202a3a; }
-            QProgressBar { background: #0b1220; border: 0; border-radius: 6px; height: 14px;
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+                border: 1px solid #3b82f6; outline: none;
+            }
+            QPushButton { background: #3730a3; border: 0; border-radius: 7px; padding: 9px 12px; 
+                          color: #ffffff; font-weight: 500; }
+            QPushButton:hover { background: #4c1d95; }
+            QPushButton:pressed { background: #5b21b6; }
+            QPushButton:disabled { color: #64748b; background: #1e293b; }
+            QProgressBar { background: #0f172a; border: 0; border-radius: 6px; height: 14px;
                            text-align: center; }
-            QProgressBar::chunk { background: #818cf8; border-radius: 6px; }
-            QLabel#progressTitle { color: #c7d2fe; font-size: 15px; font-weight: 600; padding-top: 5px; }
-            QLabel#timeLabel { color: #9ca3af; padding-bottom: 4px; }
-            QLabel#updateStatus { color: #9ca3af; font-size: 11px; }
-            QLabel#videoInfo { color: #9ca3af; font-size: 11px; }
-            QCheckBox { spacing: 8px; }
+            QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, 
+                                                               stop:0 #3b82f6, stop:1 #8b5cf6); 
+                                   border-radius: 6px; }
+            QLabel#progressTitle { color: #60a5fa; font-size: 15px; font-weight: 600; padding-top: 5px; }
+            QLabel#timeLabel { color: #94a3b8; padding-bottom: 4px; }
+            QLabel#updateStatus { color: #94a3b8; font-size: 11px; }
+            QLabel#videoInfo { color: #94a3b8; font-size: 11px; }
+            QCheckBox { spacing: 8px; color: #e2e8f0; }
+            QCheckBox::indicator { width: 18px; height: 18px; }
+            QCheckBox::indicator:unchecked { background: #1e293b; border: 1px solid #334155; border-radius: 3px; }
+            QCheckBox::indicator:checked { background: #3b82f6; border: 1px solid #3b82f6; }
         """)
         self._refresh_results()
         QTimer.singleShot(1200, self._check_for_updates)
@@ -375,6 +448,29 @@ class MainWindow(QMainWindow):
         self.model.clear()
         self.model.addItems(PROVIDERS[provider]["models"])
         self.model.setCurrentText(self._llm_models.get(provider, PROVIDERS[provider]["models"][0]))
+
+    def _on_camera_value_changed(self) -> None:
+        """Met à jour l'aperçu de la caméra en temps réel."""
+        if self.camera_preview_dialog and self.camera_preview_dialog.isVisible():
+            self.camera_preview_dialog.update_preview(
+                self.cam["cam_w"].value(),
+                self.cam["cam_h"].value(),
+                self.cam["cam_x"].value(),
+                self.cam["cam_y"].value()
+            )
+
+    def _show_camera_preview(self) -> None:
+        """Affiche la fenêtre de prévisualisation de la caméra."""
+        if not self.camera_preview_dialog:
+            self.camera_preview_dialog = CameraPreviewDialog(self)
+        
+        self.camera_preview_dialog.update_preview(
+            self.cam["cam_w"].value(),
+            self.cam["cam_h"].value(),
+            self.cam["cam_x"].value(),
+            self.cam["cam_y"].value()
+        )
+        self.camera_preview_dialog.exec()
 
     def _check_for_updates(self) -> None:
         self.update_thread = QThread(self)
@@ -570,3 +666,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
