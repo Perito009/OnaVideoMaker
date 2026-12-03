@@ -77,15 +77,15 @@ def run_ffmpeg(cmd: list[str]) -> None:
         raise RuntimeError(f"[FFmpeg] ERREUR (code {proc.returncode}):\n{tail}")
 
 # Clés API (définies via variables d'environnement ou injectées par l'interface)
+# NOTE: Validation de OPENAI_API_KEY déplacée vers Worker.run() (après GUI disponible)
 _openai_key = os.getenv("OPENAI_API_KEY", "").strip()
-if not _openai_key:
-    raise RuntimeError(
-        "[ERREUR] OPENAI_API_KEY non défini. Configurez votre clé API:\n"
-        "  Windows: Créez un fichier .env avec OPENAI_API_KEY=sk-...\n"
-        "  Linux/macOS: export OPENAI_API_KEY='sk-...'\n"
-        "  Ou utilisez l'interface graphique (desktop_app.py)."
-    )
-client = OpenAI(api_key=_openai_key)
+if _openai_key:
+    client = OpenAI(api_key=_openai_key)
+else:
+    # Placeholder pour permettre au GUI de démarrer
+    # La vraie validation se fera dans Worker.run() quand l'utilisateur lance le traitement
+    client = None
+
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
