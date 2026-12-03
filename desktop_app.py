@@ -243,6 +243,7 @@ class Worker(QObject):
             clips = pipeline.run_agent_1(
                 pipeline.format_transcript_for_agent1(words, peaks),
                 llm_client=llm_client, model_name=cfg["model"],
+                video_duration=pipeline.get_video_duration(self.video),
             )
             self.progress.emit(40)
             if not clips:
@@ -613,6 +614,24 @@ class MainWindow(QMainWindow):
         if not self.model.currentText().strip():
             QMessageBox.warning(self, APP_NAME, "Renseigne un modèle LLM.")
             return
+
+        # Tester la connexion LLM avant de lancer le traitement
+        try:
+            test_client = create_client(self._provider, self.llm_key.text().strip())
+            test_client.chat.completions.create(
+                model=self.model.currentText().strip(),
+                messages=[{"role": "user", "content": "test"}],
+                max_tokens=1,
+                timeout=(2, 5),
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self, APP_NAME,
+                f"Erreur de connexion {self._provider}:\n{exc}\n\n"
+                f"Vérifiez votre clé API et votre connexion réseau."
+            )
+            return
+
         chat = Path(self.chat_edit.text().strip()) if self.chat_edit.text().strip() else None
         if chat and not chat.is_file():
             chat = None

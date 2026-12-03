@@ -1,10 +1,13 @@
 ﻿import json
+import math
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
+import av
 import requests
 from faster_whisper import WhisperModel
 from openai import OpenAI
@@ -53,21 +56,36 @@ def run_ffmpeg(cmd: list[str]) -> None:
     if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and Path(cmd[0]) == _bundled_ffmpeg:
         alternative = shutil.which("ffmpeg")
         if alternative and os.path.normcase(os.path.realpath(alternative)) != os.path.normcase(os.path.realpath(cmd[0])):
-            print("[FFmpeg] La version fournie ne démarre pas (bibliothèque manquante). "
-                  f"Utilisation de la version installée : {alternative}")
+            print("[FFmpeg] ⚠️  La version fournie ne démarre pas (DLL manquante).")
+            print(f"[FFmpeg] 💡 Utilisation de la version système : {alternative}")
             cmd[0] = alternative
             proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                   creationflags=_NO_WINDOW)
             if proc.returncode == 0:
                 FFMPEG = alternative
+                print("[FFmpeg] ✓ Fallback réussi")
     if proc.returncode != 0:
         tail = proc.stderr.decode("utf-8", errors="replace")[-1500:]
         if (proc.returncode & 0xFFFFFFFF) == 0xC0000135:
-            tail = "Une bibliothèque nécessaire à FFmpeg est introuvable. Installez une version autonome de FFmpeg."
-        raise RuntimeError(f"FFmpeg a échoué (code {proc.returncode}) :\n{tail}")
+            raise RuntimeError(
+                "[FFmpeg] ERREUR: Une bibliothèque système est manquante.\n"
+                "Solutions:\n"
+                "1. Téléchargez FFmpeg standalone: https://ffmpeg.org/download.html\n"
+                "2. Extrayez dans: bin/ffmpeg.exe\n"
+                "3. Redémarrez l'application"
+            )
+        raise RuntimeError(f"[FFmpeg] ERREUR (code {proc.returncode}):\n{tail}")
 
 # Clés API (définies via variables d'environnement ou injectées par l'interface)
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY") or "placeholder")
+_openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+if not _openai_key:
+    raise RuntimeError(
+        "[ERREUR] OPENAI_API_KEY non défini. Configurez votre clé API:\n"
+        "  Windows: Créez un fichier .env avec OPENAI_API_KEY=sk-...\n"
+        "  Linux/macOS: export OPENAI_API_KEY='sk-...'\n"
+        "  Ou utilisez l'interface graphique (desktop_app.py)."
+    )
+client = OpenAI(api_key=_openai_key)
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
@@ -84,6 +102,50 @@ def _clamped_crop(spec: str) -> str:
         return spec  # expressions relatives (iw, ih…) déjà indépendantes de la résolution
     return (f"w='min({w:g},iw)':h='min({h:g},ih)':"
             f"x='min({x:g},iw-ow)':y='min({y:g},ih-oh)'")
+
+
+def get_video_duration(video_path: Path) -> float:
+    """Retourne la durée du flux vidéo en secondes."""
+    with av.open(str(video_path)) as container:
+        if not container.streams.video:
+            raise ValueError(f"Aucun flux vidéo dans {video_path.name}.")
+        stream = container.streams.video[0]
+        if stream.duration is not None and stream.time_base is not None:
+            duration = float(stream.duration * stream.time_base)
+        elif container.duration is not None:
+            duration = container.duration / av.time_base
+        else:
+            raise ValueError(f"Durée vidéo indisponible pour {video_path.name}.")
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError(f"Durée vidéo invalide pour {video_path.name}.")
+    return duration
+
+
+def _validate_time_range(item: dict, start_key: str, end_key: str, duration: float, description: str) -> tuple[float, float]:
+    try:
+        start, end = float(item[start_key]), float(item[end_key])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{description} : horaires invalides pour une durée de {duration:.3f} s.") from exc
+    if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= duration):
+        raise ValueError(
+            f"{description} : intervalle {start}–{end} s hors de la durée autorisée de {duration:.3f} s. "
+            "Relance le traitement pour obtenir une réponse IA valide."
+        )
+    return start, end
+
+
+def validate_clip_times(clip: dict, video_duration: float) -> None:
+    _validate_time_range(clip, "start_time", "end_time", video_duration, "Sélection du clip")
+
+
+def validate_cut_times(cuts: list[dict] | None, clip_duration: float) -> float:
+    if not isinstance(cuts, list) or not cuts:
+        raise ValueError("Plan de découpe invalide : aucun segment à conserver.")
+    total = 0.0
+    for cut in cuts:
+        start, end = _validate_time_range(cut, "start", "end", clip_duration, "Plan de découpe")
+        total += end - start
+    return total
 
 
 def detect_facecam(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
@@ -262,19 +324,31 @@ def transcribe_video(
         return json.loads(cache_file.read_text(encoding="utf-8"))
 
     print(f"[Whisper] Transcription de {video_path.name} en cours...")
+    print(f"[Whisper] Modèle: {model_size} | Device: {device}")
+    print(f"[Whisper] ⏱️  ATTENTION: Cette étape peut prendre 5-30 minutes selon votre matériel")
+
     model = None
+    device_actual = device
     if device in ("auto", "cuda"):
         try:
+            print(f"[Whisper] Tentative: GPU CUDA...")
             model = WhisperModel(model_size, device="cuda", compute_type="float16")
+            device_actual = "cuda"
+            print(f"[Whisper] ✓ GPU CUDA détecté et activé")
         except Exception as exc:
-            print(f"[Whisper] GPU indisponible ({exc}), bascule sur le CPU.")
+            print(f"[Whisper] ✗ GPU indisponible ({exc})")
+            device_actual = "cpu"
+
     if model is None:
+        print(f"[Whisper] Utilisation du CPU ({cpu_threads or os.cpu_count()} cœurs)...")
         model = WhisperModel(
             model_size,
             device="cpu",
             compute_type="int8",
             cpu_threads=cpu_threads or (os.cpu_count() or 1),
         )
+
+    print(f"[Whisper] 📝 Transcription en cours... (ne ferme pas l'application)")
     segments, _ = model.transcribe(str(video_path), language="fr", word_timestamps=True)
 
     words_data = []
@@ -289,6 +363,7 @@ def transcribe_video(
             })
 
     cache_file.write_text(json.dumps(words_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[Whisper] ✓ Transcription complétée: {len(words_data)} mots horodatés")
     return words_data
 
 
@@ -352,21 +427,31 @@ Réponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schéma :
     }
   ]
 }"""
+# FACECAM_CROP est REMPLACÉ par détection automatique dans render_clip_with_ffmpeg
 
 
-def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, model_name: str | None = None) -> list[dict]:
+def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, model_name: str | None = None,
+                video_duration: float | None = None) -> list[dict]:
     print("[Agent 1] Sélection des meilleurs moments...")
+    duration_info = (
+        f"Durée de la vidéo : {video_duration:.6f} secondes. "
+        "Chaque clip doit commencer à 0 seconde ou après et se terminer avant ou à la fin de la vidéo.\n\n"
+        if video_duration is not None else ""
+    )
     response = (llm_client if llm_client is not None else client).chat.completions.create(
         model=model_name if model_name is not None else MODEL_NAME,
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": AGENT_1_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Voici les données du stream :\n\n{prompt_payload_text}"},
+            {"role": "user", "content": f"{duration_info}Voici les données du stream :\n\n{prompt_payload_text}"},
         ],
     )
     payload = json.loads(response.choices[0].message.content)
     clips = payload.get("clips", [])
+    if video_duration is not None:
+        for clip in clips:
+            validate_clip_times(clip, video_duration)
     (WORK_DIR / "agent1_clips.json").write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
     return clips
 
@@ -380,10 +465,11 @@ AGENT_2_SYSTEM_PROMPT = """Tu es un monteur vidéo dynamique spécialisé dans l
 Règles strictes :
 - Jump cuts : liste les intervalles à conserver dans "cuts_to_keep". Élimine les silences > 0.7s. Si aucun silence notable n'est présent, garde [{"start": 0.0, "end": durée_totale}].
 - Zooms : ajoute des entrées dans "zoom_events" (max 1 zoom toutes les 6 secondes).
-- Overlays (Mèmes & SFX) : Maximum 1 à 2 overlays par clip. Positions autorisées : "bottom_right", "top_right", "bottom_left".
+- Overlays (Mèmes & SFX) : Maximum 1 à 2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne réutilise PAS le même mème ou SFX pour plusieurs clips - utilise des fichiers différents.
   1. Cherche D'ABORD un fichier pertinent dans "available_memes". Si tu en trouves un, mets son nom exact dans "meme_file" et laisse "search_meme_query" vide ("").
   2. Si AUCUN fichier local ne correspond à la blague ou réaction, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" (ex: "shocked cat", "crying jordan", "explosion") pour le télécharger automatiquement sur Internet.
-  3. Pour le bruitage, utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou "").
+  3. Pour le bruitage, utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). ALTERNE entre les différents SFX disponibles.
+  4. Les positions autorisées sont : "bottom_right", "top_right", "bottom_left" - VARIE les positions aussi.
 
 Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
 {
@@ -420,58 +506,52 @@ def fetch_meme_from_web(query: str) -> str | None:
     if target_path.exists():
         return target_path.name
 
-    try:
-        resp = requests.get(
-            "https://api.giphy.com/v1/gifs/search",
-            params={
-                "api_key": GIPHY_API_KEY,
-                "q": clean_query,
-                "limit": 1,
-                "rating": "pg-13",
-            },
-            timeout=8,
-        )
-        resp.raise_for_status()
-        results = resp.json().get("data", [])
-        if not results:
-            return None
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            resp = requests.get(
+                "https://api.giphy.com/v1/gifs/search",
+                params={
+                    "api_key": GIPHY_API_KEY,
+                    "q": clean_query,
+                    "limit": 1,
+                    "rating": "pg-13",
+                },
+                timeout=(3, 10),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not data.get("data"):
+                print(f"[Giphy] ⚠️  Mème non trouvé: '{clean_query}'")
+                return None
 
-        mp4_url = results[0].get("images", {}).get("original", {}).get("mp4")
-        if not mp4_url:
-            return None
+            gif_data = data["data"][0]
+            download_url = gif_data.get("mp4_url") or gif_data.get("url")
+            if not download_url:
+                print(f"[Giphy] ⚠️  Format mème incompatible: '{clean_query}'")
+                return None
 
-        print(f"[Téléchargement] Récupération du mème « {clean_query} » depuis Giphy…")
-        with requests.get(mp4_url, timeout=30, stream=True) as download:
-            download.raise_for_status()
-            total = int(download.headers.get("content-length", 0))
-            received = 0
-            temp_path = target_path.with_suffix(".mp4.part")
-            started = time.monotonic()
-            try:
-                with temp_path.open("wb") as file:
-                    for chunk in download.iter_content(chunk_size=256 * 1024):
-                        if not chunk:
-                            continue
-                        file.write(chunk)
-                        received += len(chunk)
-                        if total:
-                            percent = int(received * 100 / total)
-                            print(f"[Téléchargement] {percent}% — {received / 1_048_576:.1f}/{total / 1_048_576:.1f} Mo")
-                        else:
-                            elapsed = max(0.1, time.monotonic() - started)
-                            print(f"[Téléchargement] {received / 1_048_576:.1f} Mo reçus — {received / elapsed / 1_048_576:.1f} Mo/s")
-                temp_path.replace(target_path)
-            except Exception:
-                temp_path.unlink(missing_ok=True)
-                raise
-        print(f"[Web Meme] Téléchargé et ajouté à la bibliothèque : {target_path.name}")
-        return target_path.name
-    except Exception as exc:
-        print(f"[Web Meme] Échec du téléchargement pour '{clean_query}' : {exc}")
-        return None
+            resp_vid = requests.get(download_url, timeout=15)
+            resp_vid.raise_for_status()
+            target_path.write_bytes(resp_vid.content)
+            size_mb = target_path.stat().st_size / (1024 * 1024)
+            print(f"[Giphy] ✓ Mème téléchargé: {safe_name}.mp4 ({size_mb:.2f} MB)")
+            return target_path.name
+        except (requests.RequestException, ValueError) as exc:
+            if attempt < max_retries - 1:
+                print(f"[Giphy] 🔄 Retry {attempt + 1}/{max_retries}... ({exc})")
+                time.sleep(2 ** attempt)  # Exponential backoff
+            else:
+                print(f"[Giphy] ✗ Échec après {max_retries} tentatives: {exc}")
+                return None
+    return None
 
 
-def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, *,
+# ==========================================
+# ÉTAPE 4 : SOUS-TITRES & RENDU FFMPEG
+# ==========================================
+
+def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
                 llm_client: OpenAI | None = None, model_name: str | None = None) -> dict:
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
@@ -487,13 +567,26 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, *,
         if w["end"] >= start_t and w["start"] <= end_t
     ]
 
+    # Filtre les assets déjà utilisés pour forcer la diversification
+    available_assets = dict(assets)
+    if used_assets:
+        available_assets["available_memes"] = [m for m in assets.get("available_memes", []) 
+                                              if m not in used_assets.get("memes", [])]
+        available_assets["available_sfx"] = [s for s in assets.get("available_sfx", []) 
+                                            if s not in used_assets.get("sfx", [])]
+        
+        if available_assets["available_memes"]:
+            print(f"[Diversification] Mèmes restants à utiliser: {available_assets['available_memes']}")
+        if available_assets["available_sfx"]:
+            print(f"[Diversification] SFX restants à utiliser: {available_assets['available_sfx']}")
+
     user_content = json.dumps(
         {
             "clip_duration_sec": duration,
             "hook_title": clip_info.get("hook_title", ""),
             "viral_score": clip_info.get("viral_score", 7.0),
             "words": relative_words,
-            "assets": assets,
+            "assets": available_assets,
         },
         ensure_ascii=False,
     )
@@ -534,7 +627,7 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,68,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,340,1
+Style: Default,Arial,72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,120,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -550,14 +643,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ]
 
     events = []
-    for i in range(0, len(relevant), 3):
-        group = relevant[i : i + 3]
+    # Grouper intelligemment: 2-4 mots par ligne (pas 3 fixes)
+    i = 0
+    while i < len(relevant):
+        # Grouper entre 2-4 mots
+        group_size = min(3, len(relevant) - i)  # Default 3, ajuster si besoin
+        # Mais si un mot est trop long, réduire le groupe
+        total_len = sum(len(relevant[i + j]["word"]) for j in range(group_size))
+        if total_len > 50 and group_size > 2:  # Lignes trop longues
+            group_size = 2
+
+        group = relevant[i : i + group_size]
         if not group:
-            continue
+            break
+
         s_t = format_ass_time(group[0]["start"])
-        e_t = format_ass_time(max(group[-1]["end"], group[0]["start"] + 0.35))
+        e_t = format_ass_time(max(group[-1]["end"], group[0]["start"] + 0.4))
         text = " ".join(g["word"] for g in group).replace("\n", " ")
         events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{text}")
+        i += group_size
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
@@ -578,18 +682,33 @@ def render_clip_with_ffmpeg(
     plan: dict,
     words_data: list[dict],
     output_path: Path,
+    detected_camera: dict | None = None,
 ) -> None:
     """Découpe les segments, télécharge les mèmes web si besoin, applique zooms/effets et exporte en 9:16."""
     clip_id = clip_info["clip_id"]
+    validate_clip_times(clip_info, get_video_duration(source_video))
     base_start = float(clip_info["start_time"])
+    expected_duration = validate_cut_times(
+        plan.get("cuts_to_keep"), float(clip_info["end_time"]) - base_start
+    )
     clip_work_dir = WORK_DIR / clip_id
     clip_work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Détecte la webcam si elle n'a pas été fournie
+    if detected_camera is None:
+        print(f"[Camera Detection] Détection automatique de la caméra en cours pour {clip_id}...")
+        detected_camera = detect_facecam(source_video)
+        if detected_camera:
+            print(f"[Camera Detection] Caméra trouvée: position ({detected_camera['cam_x']}, {detected_camera['cam_y']}), "
+                  f"taille {detected_camera['cam_w']}x{detected_camera['cam_h']}")
+        else:
+            print(f"[Camera Detection] Pas de caméra détectée, utilisation du cadrage par défaut")
 
     # 1. Découper chaque segment de jump-cut et le concaténer
     part_files = []
     for idx, seg in enumerate(plan["cuts_to_keep"]):
         seg_start = base_start + float(seg["start"])
-        seg_dur = max(0.2, float(seg["end"]) - float(seg["start"]))
+        seg_dur = float(seg["end"]) - float(seg["start"])
         part_path = clip_work_dir / f"part_{idx:02d}.mp4"
 
         cmd_part = [
@@ -669,6 +788,15 @@ def render_clip_with_ffmpeg(
     for z in plan.get("zoom_events", []):
         z_start = float(z.get("start", 0.0))
         z_end = float(z.get("end", 0.0))
+
+        # Validation des zooms
+        if not (0 <= z_start < z_end):
+            print(f"[Validation] ⚠️  Zoom invalide ignoré: start={z_start}, end={z_end}")
+            continue
+        if z_start < 0 or z_end > expected_duration:
+            print(f"[Validation] ⚠️  Zoom en dehors du clip ignoré: {z_start}-{z_end}s (clip: 0-{expected_duration}s)")
+            continue
+
         scale = min(1.35, max(1.0, float(z.get("scale", 1.12))))
         target = z.get("target", "facecam")
         if target == "gameplay":
@@ -680,8 +808,15 @@ def render_clip_with_ffmpeg(
                 "crop=1080:624:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
     game_zoom = (f",scale=w='trunc(iw*({game_zoom_expr})/2)*2':h='trunc(ih*({game_zoom_expr})/2)*2':eval=frame,"
                  "crop=1080:1296:(iw-ow)/2:(ih-oh)/2") if game_zoom_expr != "1.0" else ""
+    
+    # Utilise la détection de caméra ou les coordonnées par défaut
+    if detected_camera:
+        facecam_crop_spec = f"{detected_camera['cam_w']}:{detected_camera['cam_h']}:{detected_camera['cam_x']}:{detected_camera['cam_y']}"
+    else:
+        facecam_crop_spec = FACECAM_CROP
+    
     filter_parts = [
-        f"[0:v]crop={_clamped_crop(FACECAM_CROP)},"
+        f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
         f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom}[cam]",
         f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
         f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom}[game]",
@@ -727,17 +862,30 @@ def render_clip_with_ffmpeg(
     else:
         audio_maps = ["-map", "0:a?"]
 
-    cmd_final = [
-        "ffmpeg", "-y",
-        *inputs,
-        "-filter_complex", ";".join(filter_parts),
-        "-map", "[vout]",
-        *audio_maps,
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-        "-c:a", "aac", "-b:a", "192k",
-        str(output_path),
-    ]
-    run_ffmpeg(cmd_final)
+    with tempfile.NamedTemporaryFile(suffix=".mp4", dir=output_path.parent, delete=False) as temp_file:
+        temp_path = Path(temp_file.name)
+    try:
+        cmd_final = [
+            "ffmpeg", "-y",
+            *inputs,
+            "-filter_complex", ";".join(filter_parts),
+            "-map", "[vout]",
+            *audio_maps,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:a", "aac", "-b:a", "192k",
+            str(temp_path),
+        ]
+        run_ffmpeg(cmd_final)
+        actual_duration = get_video_duration(temp_path)
+        tolerance = min(expected_duration * 0.2, max(0.1, expected_duration * 0.02))
+        if actual_duration + tolerance < expected_duration:
+            raise RuntimeError(
+                f"Rendu tronqué : durée obtenue {actual_duration:.2f} s, "
+                f"durée attendue {expected_duration:.2f} s. Le clip n'a pas été exporté."
+            )
+        temp_path.replace(output_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
     print(f"[OK] Clip exporté : {output_path.name}")
 
 
@@ -749,21 +897,37 @@ def process_vod(video_path: Path, chat_json_path: Path | None = None) -> None:
     words_data = transcribe_video(video_path)
     agent1_input = format_transcript_for_agent1(words_data, chat_peaks)
 
-    clips = run_agent_1(agent1_input)
+    clips = run_agent_1(agent1_input, video_duration=get_video_duration(video_path))
     print(f"[Agent 1] {len(clips)} clip(s) détecté(s).")
 
-    for clip in clips:
+    # Détecte la caméra une seule fois pour toute la vidéo
+    print("[Détection] Analyse de la vidéo pour détecter la caméra automatiquement...")
+    detected_camera = detect_facecam(video_path)
+    
+    used_assets = {"memes": set(), "sfx": set()}
+    assets = get_available_assets()
+    
+    for clip_idx, clip in enumerate(clips, 1):
         clip_id = clip.get("clip_id", "clip")
-        print(f"\n--- Traitement de {clip_id} : {clip.get('hook_title', '')} ---")
-        assets = get_available_assets()
-        plan = run_agent_2(clip, words_data, assets)
+        print(f"\n--- Clip {clip_idx}/{len(clips)}: {clip_id} - {clip.get('hook_title', '')} ---")
+        
+        plan = run_agent_2(clip, words_data, assets, used_assets=used_assets)
         (WORK_DIR / f"{clip_id}_plan.json").write_text(
             json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
+        # Enregistre les assets utilisés pour éviter les doublons
+        for overlay in plan.get("overlays", []):
+            meme = overlay.get("meme_file", "").strip()
+            if meme:
+                used_assets["memes"].add(meme)
+            sfx = overlay.get("sfx_file", "").strip()
+            if sfx:
+                used_assets["sfx"].add(sfx)
+
         safe_title = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("hook_title", clip_id))
         out_file = OUTPUT_DIR / f"{clip_id}_{safe_title[:40]}.mp4"
-        render_clip_with_ffmpeg(video_path, clip, plan, words_data, out_file)
+        render_clip_with_ffmpeg(video_path, clip, plan, words_data, out_file, detected_camera=detected_camera)
 
 
 if __name__ == "__main__":
