@@ -497,6 +497,7 @@ AGENT_2_SYSTEM_PROMPT = """Tu es un monteur vidéo dynamique spécialisé dans l
 Règles strictes :
 - Jump cuts : liste les intervalles à conserver dans "cuts_to_keep". Élimine les silences > 0.7s. Si aucun silence notable n'est présent, garde [{"start": 0.0, "end": durée_totale}].
 - Zooms : ajoute des entrées dans "zoom_events" (max 1 zoom toutes les 6 secondes).
+- Crossfades : ajoute des transitions fluides entre les jump-cuts dans "crossfades" (durée: 0.2-0.5s). Les crossfades adoucissent les coupures pour plus de fluidité.
 - Overlays (Mèmes & SFX) : Maximum 1 à 2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne réutilise PAS le même mème ou SFX pour plusieurs clips - utilise des fichiers différents.
   1. Cherche D'ABORD un fichier pertinent dans "available_memes". Si tu en trouves un, mets son nom exact dans "meme_file" et laisse "search_meme_query" vide ("").
   2. Si AUCUN fichier local ne correspond à la blague ou réaction, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" (ex: "shocked cat", "crying jordan", "explosion") pour le télécharger automatiquement sur Internet.
@@ -507,6 +508,7 @@ Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
 {
   "cuts_to_keep": [{"start": 0.0, "end": 15.0}],
   "zoom_events": [{"start": 2.0, "end": 4.0, "scale": 1.15, "target": "facecam"}],
+  "crossfades": [{"at_cut": 0, "duration": 0.3}],
   "overlays": [
     {
       "time": 5.0,
@@ -602,11 +604,11 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     # Filtre les assets déjà utilisés pour forcer la diversification
     available_assets = dict(assets)
     if used_assets:
-        available_assets["available_memes"] = [m for m in assets.get("available_memes", []) 
+        available_assets["available_memes"] = [m for m in assets.get("available_memes", [])
                                               if m not in used_assets.get("memes", [])]
-        available_assets["available_sfx"] = [s for s in assets.get("available_sfx", []) 
+        available_assets["available_sfx"] = [s for s in assets.get("available_sfx", [])
                                             if s not in used_assets.get("sfx", [])]
-        
+
         if available_assets["available_memes"]:
             print(f"[Diversification] Mèmes restants à utiliser: {available_assets['available_memes']}")
         if available_assets["available_sfx"]:
@@ -635,6 +637,7 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     plan = json.loads(response.choices[0].message.content)
     plan.setdefault("cuts_to_keep", [{"start": 0.0, "end": duration}])
     plan.setdefault("zoom_events", [])
+    plan.setdefault("crossfades", [])
     plan.setdefault("overlays", [])
     return plan
 
@@ -708,6 +711,74 @@ def get_overlay_coords(position: str, meme_w: int = 320, meme_h: int = 240) -> t
     return positions.get(position, positions["bottom_right"])
 
 
+def _merge_with_crossfades(part_files: list[Path], output_path: Path, crossfades: list[dict], expected_duration: float) -> None:
+    """Fusionne les segments vidéo avec des transitions crossfade en appliquant des filtres fade."""
+    if not part_files:
+        return
+
+    if len(part_files) == 1:
+        import shutil
+        shutil.copy2(part_files[0], output_path)
+        return
+
+    n_inputs = len(part_files)
+
+    # Map crossfade locations: at_cut N means segment N fades out and segment N+1 fades in
+    crossfade_durations = {}
+    for cf in crossfades:
+        at_cut = int(cf["at_cut"])
+        duration = max(0.1, min(0.5, float(cf.get("duration", 0.3))))
+        if 0 <= at_cut < n_inputs - 1:
+            crossfade_durations[at_cut] = duration
+
+    inputs = []
+    for pf in part_files:
+        inputs.extend(["-i", str(pf)])
+
+    filter_parts = []
+    for i in range(n_inputs):
+        fade_duration_in = 0.0
+        fade_duration_out = 0.0
+
+        # Check if there's a crossfade FROM previous segment TO this segment
+        if i > 0 and (i - 1) in crossfade_durations:
+            fade_duration_in = crossfade_durations[i - 1]
+
+        # Check if there's a crossfade FROM this segment TO next segment
+        if i < n_inputs - 1 and i in crossfade_durations:
+            fade_duration_out = crossfade_durations[i]
+
+        filter_expr = f"[{i}:v]"
+        if fade_duration_in > 0.001 or fade_duration_out > 0.001:
+            filter_expr += f"fade=t=in:st=0:d={fade_duration_in:.2f},fade=t=out:st=250:d={fade_duration_out:.2f}"
+        filter_expr += f"[v{i}]"
+        filter_parts.append(filter_expr)
+
+    concat_expr = "".join(f"[v{i}]" for i in range(n_inputs))
+    concat_expr += f"concat=n={n_inputs}:v=1:a=0[vout]"
+    filter_parts.append(concat_expr)
+
+    audio_expr = "".join(f"[{i}:a]" for i in range(n_inputs))
+    audio_expr += f"concat=n={n_inputs}:v=0:a=1[aout]"
+    filter_parts.append(audio_expr)
+
+    full_filter = ";".join(filter_parts)
+
+    cmd = [
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", full_filter,
+        "-map", "[vout]",
+        "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-c:a", "aac", "-b:a", "192k",
+        str(output_path),
+    ]
+    run_ffmpeg(cmd)
+    print(f"[Crossfades] Segments fusionnés avec transitions")
+
+
+
 def render_clip_with_ffmpeg(
     source_video: Path,
     clip_info: dict,
@@ -755,20 +826,25 @@ def render_clip_with_ffmpeg(
         run_ffmpeg(cmd_part)
         part_files.append(part_path)
 
-    concat_list_file = clip_work_dir / "concat.txt"
-    concat_list_file.write_text(
-        "\n".join(f"file '{p.as_posix()}'" for p in part_files) + "\n",
-        encoding="utf-8",
-    )
-
     merged_raw = clip_work_dir / "merged_raw.mp4"
-    run_ffmpeg([
-        "ffmpeg", "-y",
-        "-f", "concat", "-safe", "0",
-        "-i", str(concat_list_file),
-        "-c", "copy",
-        str(merged_raw),
-    ])
+    crossfades = plan.get("crossfades", [])
+
+    if crossfades and len(part_files) > 1:
+        print(f"[Crossfades] Application de {len(crossfades)} transition(s) crossfade...")
+        _merge_with_crossfades(part_files, merged_raw, crossfades, expected_duration)
+    else:
+        concat_list_file = clip_work_dir / "concat.txt"
+        concat_list_file.write_text(
+            "\n".join(f"file '{p.as_posix()}'" for p in part_files) + "\n",
+            encoding="utf-8",
+        )
+        run_ffmpeg([
+            "ffmpeg", "-y",
+            "-f", "concat", "-safe", "0",
+            "-i", str(concat_list_file),
+            "-c", "copy",
+            str(merged_raw),
+        ])
 
     # 2. Générer le fichier de sous-titres .ass
     ass_path = clip_work_dir / "subs.ass"
@@ -871,12 +947,17 @@ def render_clip_with_ffmpeg(
             x_expr, y_expr = get_overlay_coords(ov["position"], meme_w, meme_h)
             start_t = ov["time"]
             end_t = start_t + ov["duration"]
+            duration = ov["duration"]
             m_scaled = f"m_scaled_{idx}"
+            m_faded = f"m_faded_{idx}"
             next_v = f"v_ov_{idx}"
-            # Le mème démarre à son instant d'affichage (sinon il est déjà terminé quand on en a besoin).
+
+            fade_duration = min(0.15, duration * 0.3)
             filter_parts.append(
                 f"[{ov['meme_idx']}:v]scale={meme_w}:{meme_h}:force_original_aspect_ratio=decrease,"
-                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{start_t:.2f}/TB[{m_scaled}];"
+                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{start_t:.2f}/TB,"
+                f"fade=t=in:st=0:d={fade_duration},"
+                f"fade=t=out:st={duration-fade_duration:.2f}:d={fade_duration}[{m_scaled}];"
                 f"[{current_v}][{m_scaled}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_t:.2f},{end_t:.2f})':eof_action=pass[{next_v}]"
             )
             current_v = next_v
