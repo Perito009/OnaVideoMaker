@@ -5,7 +5,7 @@
 ![OnaVideoMaker](https://img.shields.io/badge/Python-3.9+-blue?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen)
-
+Lien de telechargement windows : [Télécharger](https://github.com/YourUsername/OnaVideoMaker/releases)
 ---
 
 ## ✨ Fonctionnalités Principales
@@ -273,7 +273,7 @@ Ce projet est licencié sous la licence [MIT](./LICENSE).
 
 <div align="center">
 
-**Fait avec ❤️ par la communauté OnaVideoMaker**
+**Fait avec ❤️ par Yann Andre Olimbo**
 
 [⭐ Étoile ce projet](https://github.com/YourUsername/OnaVideoMaker) si vous l'aimez!
 

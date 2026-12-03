@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -53,6 +54,7 @@ def test_worker_routes_both_agents_to_selected_provider(provider, tmp_path, monk
     monkeypatch.setattr(llm_providers, "OpenAI", client_factory)
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [
         {"word": "bonjour", "start": 0, "end": 0.5}
     ])
@@ -164,6 +166,7 @@ def test_rate_limit_is_reported_without_switching_providers(tmp_path, monkeypatc
 
     monkeypatch.setattr(llm_providers, "OpenAI", client_factory)
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
         "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
         "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
@@ -212,6 +215,85 @@ def test_ffmpeg_reports_missing_dll_without_an_alternative(tmp_path, monkeypatch
                         subprocess.CompletedProcess(cmd, 0xC0000135, stderr=b""))
     with pytest.raises(RuntimeError, match="bibliothèque nécessaire à FFmpeg"):
         pipeline.run_ffmpeg(["ffmpeg", "-version"])
+
+
+@pytest.mark.parametrize("clip", [
+    {"start_time": 34.1, "end_time": 55},
+    {"start_time": -1, "end_time": 10},
+    {"start_time": 10, "end_time": 10},
+    {"start_time": 0, "end_time": float("nan")},
+    {"start_time": 0},
+])
+def test_rejects_clip_outside_source(clip):
+    with pytest.raises(ValueError, match="clip.*durée"):
+        pipeline.validate_clip_times(clip, 35)
+
+
+@pytest.mark.parametrize("cuts", [
+    [{"start": 0, "end": 11}],
+    [{"start": -1, "end": 5}],
+    [{"start": 5, "end": 5}],
+    [{"start": 0, "end": float("inf")}],
+    [],
+])
+def test_rejects_invalid_editing_cuts(cuts):
+    with pytest.raises(ValueError, match="découpe"):
+        pipeline.validate_cut_times(cuts, 10)
+
+
+def test_worker_reports_ai_clip_outside_source_before_editing(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 35.0)
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        body = {"id": "test", "object": "chat.completion", "created": 0, "model": "test",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": json.dumps({"clips": [
+                                 {"clip_id": "clip_01", "start_time": 34.1, "end_time": 55}
+                             ]})}}]}
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(llm_providers, "OpenAI", lambda **kwargs: OpenAI(
+        **kwargs, http_client=httpx.Client(transport=httpx.MockTransport(handle))))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert len(requests) == 1
+    assert finished[0][0] is False and "durée" in finished[0][1]
+    assert "35" in json.loads(requests[0].content)["messages"][1]["content"]
+
+
+def test_render_rejects_truncated_video_without_overwriting_output(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "input.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5",
+        "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2",
+        "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    output = tmp_path / "output.mp4"
+    output.write_bytes(b"existing output")
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    real_duration = pipeline.get_video_duration
+    monkeypatch.setattr(pipeline, "get_video_duration",
+                        lambda path: 35.0 if path == video else real_duration(path))
+    monkeypatch.setattr(pipeline, "detect_facecam", lambda path: None)
+    with pytest.raises(RuntimeError, match="durée"):
+        pipeline.render_clip_with_ffmpeg(video, {"clip_id": "clip_01", "start_time": 1, "end_time": 9},
+                                         {"cuts_to_keep": [{"start": 0, "end": 8}]}, [], output)
+    assert output.read_bytes() == b"existing output"
+    assert not list(tmp_path.glob("tmp*.mp4"))
 
 
 @pytest.mark.parametrize("target", [None, "facecam", "gameplay"])
@@ -274,6 +356,7 @@ def test_worker_renders_video_with_mocked_llm(tmp_path, monkeypatch, target, siz
     worker.run()
     assert finished == [(True, "Terminé !")]
     assert len(clips) == 1 and os.path.getsize(clips[0]) > 0
+    assert pipeline.get_video_duration(Path(clips[0])) == pytest.approx(1.0, abs=0.1)
 
 
 @pytest.mark.parametrize("corner", ["bas-droite", "haut-gauche"])

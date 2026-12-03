@@ -161,6 +161,18 @@ pip install --upgrade pip
 
 ---
 
+### Horaires IA invalides ou rendu tronqué
+
+L'application refuse un clip dont les horaires dépassent la vidéo ou un plan
+de découpe qui dépasse le clip. Relancez le traitement pour obtenir une
+nouvelle réponse IA. Si le message persiste, essayez un autre modèle.
+
+Si le rendu obtenu est plus court que les découpes demandées, il est signalé
+comme tronqué et ne remplace pas un clip déjà exporté. Vérifiez la vidéo
+source et les messages FFmpeg avant de réessayer.
+
+---
+
 ### Transcription Whisper Lente
 
 **Problème:** La transcription prend trop longtemps
