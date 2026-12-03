@@ -341,12 +341,44 @@ def transcribe_video(
 
     if model is None:
         print(f"[Whisper] Utilisation du CPU ({cpu_threads or os.cpu_count()} cœurs)...")
-        model = WhisperModel(
-            model_size,
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=cpu_threads or (os.cpu_count() or 1),
-        )
+        try:
+            model = WhisperModel(
+                model_size,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=cpu_threads or (os.cpu_count() or 1),
+            )
+        except Exception as exc:
+            # Essayer de télécharger le modèle si manquant
+            print(f"[Whisper] Erreur: {exc}")
+            print(f"[Whisper] Tentative: téléchargement du modèle...")
+            try:
+                # Forcer le téléchargement en supprimant le cache
+                import shutil
+                cache_path = Path.home() / ".cache" / "huggingface" / "hub"
+                model_dirs = list(cache_path.glob(f"models--Systran--faster-whisper-{model_size}*"))
+                for d in model_dirs:
+                    shutil.rmtree(d, ignore_errors=True)
+                    print(f"[Whisper] Nettoyage cache: {d.name}")
+
+                # Retenter le téléchargement
+                model = WhisperModel(
+                    model_size,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=cpu_threads or (os.cpu_count() or 1),
+                )
+                print(f"[Whisper] ✓ Modèle téléchargé avec succès")
+            except Exception as exc2:
+                raise RuntimeError(
+                    f"[Whisper] Impossible de charger le modèle {model_size}:\n"
+                    f"  {exc2}\n"
+                    f"  Essayez:\n"
+                    f"  1. Vérifiez votre connexion Internet\n"
+                    f"  2. Utilisez un modèle plus petit: 'small' au lieu de 'medium'\n"
+                    f"  3. Libérez de l'espace disque (~2 GB requis)\n"
+                    f"  4. Redémarrez l'application"
+                )
 
     print(f"[Whisper] 📝 Transcription en cours... (ne ferme pas l'application)")
     segments, _ = model.transcribe(str(video_path), language="fr", word_timestamps=True)
