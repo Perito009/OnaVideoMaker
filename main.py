@@ -896,7 +896,7 @@ def render_clip_with_ffmpeg(
     color_enhance = "eq=brightness=0.05:contrast=1.15:saturation=1.08"
 
     # Appliquer vignette effect (subtle)
-    vignette = "vignette=angle=PI/4:mode=NB:ratio=1.8:scale=0.95"
+    vignette = "vignette=angle=PI/4:mode=forward"
 
     cam_zoom_expr = "1.0"
     game_zoom_expr = "1.0"
