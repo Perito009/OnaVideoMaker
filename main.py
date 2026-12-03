@@ -783,6 +783,13 @@ def render_clip_with_ffmpeg(
             })
 
     # 4. Construire le graphe de filtres vidéo (Cadrage 9:16 + Zooms + Mèmes + Sous-titres)
+
+    # Appliquer color grading automatique (enhancement)
+    color_enhance = "eq=brightness=0.05:contrast=1.15:saturation=1.08"
+
+    # Appliquer vignette effect (subtle)
+    vignette = "vignette=angle=PI/4:mode=NB:ratio=1.8:scale=0.95"
+
     cam_zoom_expr = "1.0"
     game_zoom_expr = "1.0"
     for z in plan.get("zoom_events", []):
@@ -817,9 +824,11 @@ def render_clip_with_ffmpeg(
     
     filter_parts = [
         f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
-        f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom}[cam]",
+        f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom},"
+        f"{color_enhance},{vignette}[cam]",
         f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
-        f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom}[game]",
+        f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom},"
+        f"{color_enhance},{vignette}[game]",
         f"[cam][game]vstack=inputs=2[base_v]",
     ]
 
