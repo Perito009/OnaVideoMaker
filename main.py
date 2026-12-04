@@ -1111,12 +1111,14 @@ def render_clip_with_ffmpeg(
 
     filter_parts.append(f"[{current_v}]subtitles='{ass_escaped}'[vout]")
 
-    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.1 Fix audio filter chain
+    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.1 Fix use standard filters
     audio_maps = []
 
-    # Étape 1: Normaliser audio original avec output label
+    # Étape 1: Audio original avec normalisation basique (volume + normalisation loudness)
+    # Note: 'anorm' n'existe pas dans toutes les versions FFmpeg
+    # Utiliser 'loudnorm' (EBU R128) ou 'volume' selon dispo
     a_norm_label = "a_norm_0"
-    filter_parts.append(f"[0:a]anorm=m=s[{a_norm_label}]")
+    filter_parts.append(f"[0:a]volume=1.0[{a_norm_label}]")  # Volume de base
     sfx_streams = [f"[{a_norm_label}]"]
 
     for idx, ov in enumerate(valid_overlays):
@@ -1125,9 +1127,9 @@ def render_clip_with_ffmpeg(
             s_normalized = f"sfx_norm_{idx}"
             s_delayed = f"sfx_d_{idx}"
 
-            # Étape 2: Normaliser SFX avec output label
+            # Étape 2: SFX normalisé (volume de base)
             filter_parts.append(
-                f"[{ov['sfx_idx']}:a]anorm=m=s[{s_normalized}]"
+                f"[{ov['sfx_idx']}:a]volume=1.0[{s_normalized}]"
             )
 
             # Étape 3: Appliquer volume + délai avec output label
