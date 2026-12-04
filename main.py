@@ -1111,28 +1111,33 @@ def render_clip_with_ffmpeg(
 
     filter_parts.append(f"[{current_v}]subtitles='{ass_escaped}'[vout]")
 
-    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.0 Audio normalization
+    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.1 Fix audio filter chain
     audio_maps = []
-    sfx_streams = ["[0:a]anorm=m=s"]  # Normaliser audio original
+
+    # Étape 1: Normaliser audio original avec output label
+    a_norm_label = "a_norm_0"
+    filter_parts.append(f"[0:a]anorm=m=s[{a_norm_label}]")
+    sfx_streams = [f"[{a_norm_label}]"]
+
     for idx, ov in enumerate(valid_overlays):
         if ov["sfx_idx"] is not None:
             delay_ms = int(ov["time"] * 1000)
             s_normalized = f"sfx_norm_{idx}"
             s_delayed = f"sfx_d_{idx}"
 
-            # Étape 1: Normaliser SFX
+            # Étape 2: Normaliser SFX avec output label
             filter_parts.append(
                 f"[{ov['sfx_idx']}:a]anorm=m=s[{s_normalized}]"
             )
 
-            # Étape 2: Appliquer volume + délai
+            # Étape 3: Appliquer volume + délai avec output label
             filter_parts.append(
                 f"[{s_normalized}]volume=0.6,adelay={delay_ms}|{delay_ms}[{s_delayed}]"
             )
             sfx_streams.append(f"[{s_delayed}]")
 
     if len(sfx_streams) > 1:
-        # Mélanger AVEC compresseur + limiter pour éviter distortion
+        # Étape 4: Mélanger AVEC compresseur + limiter
         filter_parts.append(
             f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first,"
             f"acompressor=threshold=0.1:ratio=4:attack=5:release=50,"
