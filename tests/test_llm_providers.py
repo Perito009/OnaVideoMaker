@@ -99,6 +99,58 @@ def test_worker_routes_both_agents_to_selected_provider(provider, tmp_path, monk
     assert json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))["cuts_to_keep"]
 
 
+@pytest.mark.parametrize(
+    "agent_clips",
+    [
+        [],
+        [{"clip_id": "clip_01", "start_time": 5, "end_time": 20,
+          "hook_title": "Moment discret", "viral_score": 4.0}],
+    ],
+)
+def test_worker_continues_montage_and_warns_for_low_potential(agent_clips, tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [
+        {"word": "bonjour", "start": 1, "end": 2},
+        {"word": "fin", "start": 30, "end": 31},
+    ])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 42.0)
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: agent_clips)
+    events = []
+
+    def create_plan(clip, *args, **kwargs):
+        events.append("montage")
+        return {"cuts_to_keep": [{"start": 0, "end": clip["end_time"] - clip["start_time"]}]}
+
+    rendered = []
+    monkeypatch.setattr(pipeline, "run_agent_2", create_plan)
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {
+        "available_memes": [], "available_sfx": [],
+    })
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    warnings = []
+    worker.low_potential.connect(lambda message: (warnings.append(message), events.append("warning")))
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+
+    assert finished == [(True, "Terminé !")]
+    assert len(rendered) == 1
+    assert warnings and events.index("warning") < events.index("montage")
+    clip = rendered[0][1]
+    assert clip["start_time"] >= 0 and clip["end_time"] <= 42
+    if not agent_clips:
+        assert clip["hook_title"] == "Extrait de secours"
+        assert clip["end_time"] - clip["start_time"] == 35
+
+
 def test_provider_keys_and_models_do_not_cross(window):
     window.llm_key.setText("openai-key")
     window.model.setCurrentText("custom-openai")

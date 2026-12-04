@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,6 +29,7 @@ from llm_providers import PROVIDERS, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
 APP_VERSION = "1.1.0"
+LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
@@ -190,14 +192,28 @@ class Worker(QObject):
     clip_done = Signal(str)
     finished = Signal(bool, str)
     cam_detected = Signal(dict)
+    low_potential = Signal(str)
 
     def __init__(self, video: Path, chat: Path | None, cfg: dict):
         super().__init__()
         self.video, self.chat, self.cfg = video, chat, cfg
         self._cancel = False
+        self._low_potential_ack = threading.Event()
 
     def cancel(self) -> None:
         self._cancel = True
+
+    def acknowledge_low_potential(self) -> None:
+        self._low_potential_ack.set()
+
+    def _notify_low_potential(self, message: str) -> None:
+        app = QApplication.instance()
+        if app and QThread.currentThread() != app.thread():
+            self._low_potential_ack.clear()
+            self.low_potential.emit(message)
+            self._low_potential_ack.wait()
+        else:
+            self.low_potential.emit(message)
 
     def _check(self) -> None:
         if self._cancel:
@@ -240,15 +256,47 @@ class Worker(QObject):
             self._check()
 
             self.log.emit("Étape 3/4 : Agent 1 (sélection des moments)")
+            video_duration = pipeline.get_video_duration(self.video)
             clips = pipeline.run_agent_1(
                 pipeline.format_transcript_for_agent1(words, peaks),
                 llm_client=llm_client, model_name=cfg["model"],
-                video_duration=pipeline.get_video_duration(self.video),
+                video_duration=video_duration,
             )
             self.progress.emit(40)
             if not clips:
-                self.finished.emit(True, "Aucun clip viral détecté.")
-                return
+                clip_duration = min(35.0, video_duration)
+                if clip_duration <= 0:
+                    raise ValueError("Impossible de créer un extrait : durée vidéo invalide.")
+                if peaks:
+                    peak = max(peaks, key=lambda item: item.get("hype_score", 0))
+                    center = (peak["start_sec"] + peak["end_sec"]) / 2
+                elif words:
+                    center = (words[0]["start"] + words[-1]["end"]) / 2
+                else:
+                    center = video_duration / 2
+                start = max(0.0, min(center - clip_duration / 2, video_duration - clip_duration))
+                clips = [{
+                    "clip_id": "clip_01",
+                    "start_time": start,
+                    "end_time": start + clip_duration,
+                    "hook_title": "Extrait de secours",
+                    "viral_score": 0,
+                    "reason": "Extrait de secours : le LLM n'a proposé aucun moment.",
+                }]
+                self.log.emit("Aucun extrait proposé par le LLM : création d’un extrait de secours.")
+                self._notify_low_potential(
+                    "Le LLM n'a trouvé aucun extrait à fort potentiel. "
+                    "Le montage va continuer avec un extrait de secours."
+                )
+            elif all(
+                not isinstance(clip.get("viral_score"), (int, float))
+                or clip["viral_score"] < LOW_VIRAL_SCORE_THRESHOLD
+                for clip in clips
+            ):
+                self._notify_low_potential(
+                    "Le LLM estime que les extraits sélectionnés ont un faible potentiel viral. "
+                    "Le montage va continuer malgré cette évaluation."
+                )
 
             self.log.emit(f"Étape 4/4 : montage de {len(clips)} clip(s)")
             used_assets = {"memes": set(), "sfx": set()}
@@ -691,8 +739,16 @@ class MainWindow(QMainWindow):
         self.worker.cam_detected.connect(self._apply_detected_cam)
         self.worker.progress.connect(self._update_progress)
         self.worker.clip_done.connect(self._add_result)
+        self.worker.low_potential.connect(self._show_low_potential_warning)
         self.worker.finished.connect(self._finished)
         self.thread.start()
+
+    def _show_low_potential_warning(self, message: str) -> None:
+        try:
+            QMessageBox.warning(self, APP_NAME, message)
+        finally:
+            if self.worker:
+                self.worker.acknowledge_low_potential()
 
     def _cancel(self) -> None:
         if self.worker:

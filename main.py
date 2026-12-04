@@ -512,6 +512,9 @@ Critres de slection :
 1. Un "hook" (accroche ou action/raction immdiate) ds les 3 premires secondes.
 2. Une progression claire menant  une chute, un fail, un clutch ou une raction forte (souvent corrle  un pic de chat, mais pas uniquement).
 3. Comprhensible sans avoir suivi le reste du live.
+4. Propose toujours au moins un extrait : si aucun moment n'est vraiment viral, choisis le meilleur moment disponible et donne-lui un viral_score faible et honnte. Ne renvoie jamais une liste "clips" vide si la vido contient du contenu exploitable.
+
+Le viral_score est une note de 0  10. Une note infrieure  7 signifie que le potentiel viral est faible, mais l'extrait doit quand mme tre propos pour montage.
 
 Rponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schma :
 {
