@@ -351,15 +351,24 @@ def transcribe_video(
         except Exception as exc:
             # Essayer de télécharger le modèle si manquant
             print(f"[Whisper] Erreur: {exc}")
-            print(f"[Whisper] Tentative: téléchargement du modèle...")
+            print(f"[Whisper] Tentative: nettoyage du cache HuggingFace et téléchargement...")
             try:
-                # Forcer le téléchargement en supprimant le cache
-                import shutil
-                cache_path = Path.home() / ".cache" / "huggingface" / "hub"
-                model_dirs = list(cache_path.glob(f"models--Systran--faster-whisper-{model_size}*"))
-                for d in model_dirs:
-                    shutil.rmtree(d, ignore_errors=True)
-                    print(f"[Whisper] Nettoyage cache: {d.name}")
+                # Déterminer le chemin du cache HuggingFace
+                hf_cache = os.getenv("HF_HOME")
+                if not hf_cache:
+                    hf_cache = os.getenv("HF_HUB_CACHE")
+                if not hf_cache:
+                    hf_cache = str(Path.home() / ".cache" / "huggingface")
+
+                cache_path = Path(hf_cache) if hf_cache.endswith("hub") else Path(hf_cache) / "hub"
+                print(f"[Whisper] Chemin cache HF: {cache_path}")
+
+                # Nettoyer les dossiers du modèle
+                if cache_path.exists():
+                    model_dirs = list(cache_path.glob(f"models--Systran--faster-whisper-{model_size}*"))
+                    for d in model_dirs:
+                        shutil.rmtree(d, ignore_errors=True)
+                        print(f"[Whisper] Cache supprimé: {d.name}")
 
                 # Retenter le téléchargement
                 model = WhisperModel(
@@ -368,16 +377,17 @@ def transcribe_video(
                     compute_type="int8",
                     cpu_threads=cpu_threads or (os.cpu_count() or 1),
                 )
-                print(f"[Whisper] ✓ Modèle téléchargé avec succès")
+                print(f"[Whisper] ✓ Modèle téléchargé et chargé avec succès")
             except Exception as exc2:
                 raise RuntimeError(
                     f"[Whisper] Impossible de charger le modèle {model_size}:\n"
                     f"  {exc2}\n"
-                    f"  Essayez:\n"
-                    f"  1. Vérifiez votre connexion Internet\n"
-                    f"  2. Utilisez un modèle plus petit: 'small' au lieu de 'medium'\n"
-                    f"  3. Libérez de l'espace disque (~2 GB requis)\n"
-                    f"  4. Redémarrez l'application"
+                    f"  Solutions:\n"
+                    f"  1. Vérifiez votre connexion Internet (au moins 2 GB requis)\n"
+                    f"  2. Redémarrez l'application\n"
+                    f"  3. Utilisez un modèle plus petit: 'small' au lieu de 'medium'\n"
+                    f"  4. Libérez de l'espace disque (~3 GB pendant le téléchargement)\n"
+                    f"  5. Videz le cache manuellement: {cache_path / f'models--Systran--faster-whisper-{model_size}*'}"
                 )
 
     print(f"[Whisper] 📝 Transcription en cours... (ne ferme pas l'application)")

@@ -61,6 +61,16 @@ foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -Error
     $ffiArgs += @("--add-binary", "$($f.FullName);.")
 }
 
+# 4. Clean PyInstaller cache completely
+Write-Host "[PyInstaller] Cleaning old build artifacts..." -ForegroundColor Yellow
+$cacheItems = @("build", "dist", "OnaVideoMaker.spec", ".pytest_cache")
+foreach ($item in $cacheItems) {
+    if (Test-Path $item) {
+        Remove-Item -Recurse -Force $item -ErrorAction SilentlyContinue
+        Write-Host "[Cleanup] Removed: $item"
+    }
+}
+
 # 4. PyInstaller Build
 Write-Host "[PyInstaller] Compiling..." -ForegroundColor Yellow
 & $py -m PyInstaller --noconfirm --clean --windowed --name OnaVideoMaker @ffiArgs `
