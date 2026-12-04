@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,17 @@ from PySide6.QtWidgets import QApplication
 import desktop_app
 import llm_providers
 import main as pipeline
+
+
+def test_release_version_is_consistent_across_app_installer_and_build():
+    root = Path(__file__).parent.parent
+    installer = (root / "installer.iss").read_text(encoding="utf-8-sig")
+    build = (root / "build.ps1").read_text(encoding="utf-8-sig")
+    version = re.search(r"^AppVersion=(.+)$", installer, re.MULTILINE)
+    assert version is not None and version.group(1).strip() == desktop_app.APP_VERSION
+    assert f"Building OnaVideoMaker v{desktop_app.APP_VERSION}" in build
+    assert desktop_app._is_newer_version(desktop_app.APP_VERSION, "1.0.7")
+    assert not desktop_app._is_newer_version("v1.0.7", desktop_app.APP_VERSION)
 
 
 @pytest.fixture(scope="module")
