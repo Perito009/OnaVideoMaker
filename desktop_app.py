@@ -546,8 +546,16 @@ class MainWindow(QMainWindow):
         elapsed = time.monotonic() - self._started_at
         percent = self.bar.value()
         remaining = "—"
-        if percent >= 20 and percent < 100:
+
+        # Calculer le temps restant dès que possible (après 1%)
+        # Éviter division par zéro et 100%
+        if 1 <= percent < 100:
+            # Estimation basée sur la progression actuelle
             remaining = self._format_duration(elapsed * (100 - percent) / percent)
+        elif percent >= 100:
+            # Montage/export en cours, pas d'estimation fiable
+            remaining = "Finalisation..."
+
         self.time_label.setText(
             f"Durée écoulée : {self._format_duration(elapsed)}   •   "
             f"Temps restant estimé : {remaining}"

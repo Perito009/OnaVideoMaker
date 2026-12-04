@@ -341,70 +341,90 @@ def transcribe_video(
 
     if model is None:
         print(f"[Whisper] Utilisation du CPU ({cpu_threads or os.cpu_count()} cœurs)...")
-        try:
-            model = WhisperModel(
-                model_size,
-                device="cpu",
-                compute_type="int8",
-                cpu_threads=cpu_threads or (os.cpu_count() or 1),
-            )
-        except Exception as exc:
-            print(f"[Whisper] Erreur: {exc}")
-            print(f"[Whisper] Nettoyage du cache HuggingFace et téléchargement...")
+
+        # Stratégie de fallback: essayer small puis tiny si échoue
+        models_to_try = [model_size]
+        if model_size != "small":
+            models_to_try.append("small")
+        if model_size != "tiny":
+            models_to_try.append("tiny")
+
+        last_error = None
+        for attempt_model in models_to_try:
             try:
-                # Déterminer le chemin du cache HuggingFace
-                hf_cache = os.getenv("HF_HOME")
-                if not hf_cache:
-                    hf_cache = os.getenv("HF_HUB_CACHE")
-                if not hf_cache:
-                    hf_cache = str(Path.home() / ".cache" / "huggingface")
-
-                cache_path = Path(hf_cache) if hf_cache.endswith("hub") else Path(hf_cache) / "hub"
-                print(f"[Whisper] Chemin cache: {cache_path}")
-
-                # Nettoyer COMPLÈTEMENT les dossiers du modèle (y compris snapshots)
-                if cache_path.exists():
-                    model_patterns = [
-                        f"models--Systran--faster-whisper-{model_size}*",
-                        f"**/*faster-whisper-{model_size}*",
-                    ]
-                    cleaned = False
-                    for pattern in model_patterns:
-                        for d in cache_path.glob(pattern):
-                            try:
-                                shutil.rmtree(d, ignore_errors=True)
-                                print(f"[Whisper] ✓ Supprimé: {d.name}")
-                                cleaned = True
-                            except Exception as e:
-                                print(f"[Whisper] ⚠ Impossible de supprimer {d.name}: {e}")
-
-                    if cleaned:
-                        # Attendre que le système libère les fichiers
-                        time.sleep(1)
-
-                # Télécharger le modèle proprement
-                print(f"[Whisper] Téléchargement du modèle {model_size}...")
+                print(f"[Whisper] Tentative chargement: {attempt_model}...")
                 model = WhisperModel(
-                    model_size,
+                    attempt_model,
                     device="cpu",
                     compute_type="int8",
                     cpu_threads=cpu_threads or (os.cpu_count() or 1),
                 )
-                print(f"[Whisper] ✓ Modèle téléchargé et chargé avec succès")
-            except Exception as exc2:
-                raise RuntimeError(
-                    f"[Whisper] Impossible de charger le modèle {model_size}:\n"
-                    f"  {exc2}\n"
-                    f"\n"
-                    f"  SOLUTIONS À ESSAYER:\n"
-                    f"  1. Redémarrez l'application\n"
-                    f"  2. Vérifiez votre connexion Internet (minimum 2 GB pour medium)\n"
-                    f"  3. Essayez le modèle 'small' à la place (plus léger)\n"
-                    f"  4. Libérez au moins 3 GB d'espace disque libre\n"
-                    f"  5. Nettoyez manuellement le cache en PowerShell:\n"
-                    f"     Remove-Item -Path '{cache_path}\\models--Systran--faster-whisper-*' -Recurse -Force\n"
-                    f"  6. Ou réinstallez l'application depuis zéro"
-                )
+                if attempt_model != model_size:
+                    print(f"[Whisper] ! Modèle {model_size} indisponible, utilisation de {attempt_model}")
+                print(f"[Whisper] ✓ {attempt_model} chargé avec succès")
+                break
+            except Exception as exc:
+                last_error = exc
+                print(f"[Whisper] ✗ Erreur {attempt_model}: {str(exc)[:100]}")
+
+                # Nettoyer le cache du modèle problématique
+                if attempt_model == models_to_try[0]:  # Seulement pour le premier essai
+                    print(f"[Whisper] Nettoyage du cache pour {attempt_model}...")
+                    try:
+                        hf_cache = os.getenv("HF_HOME")
+                        if not hf_cache:
+                            hf_cache = os.getenv("HF_HUB_CACHE")
+                        if not hf_cache:
+                            hf_cache = str(Path.home() / ".cache" / "huggingface")
+
+                        cache_path = Path(hf_cache) if hf_cache.endswith("hub") else Path(hf_cache) / "hub"
+
+                        # Nettoyer avec rglob pour être sûr
+                        if cache_path.exists():
+                            for d in cache_path.rglob(f"*faster-whisper-{attempt_model}*"):
+                                if d.is_dir():
+                                    shutil.rmtree(d, ignore_errors=True)
+                                    print(f"[Whisper] - Supprimé: {d.name}")
+
+                            # Supprimer aussi les fichiers incomplets
+                            for f in cache_path.rglob("*incomplete*"):
+                                try:
+                                    if f.is_file():
+                                        f.unlink()
+                                except:
+                                    pass
+
+                        # Attendre la libération des ressources
+                        time.sleep(2)
+                        print(f"[Whisper] Tentative re-téléchargement {attempt_model}...")
+
+                        # Retenter avec le même modèle
+                        model = WhisperModel(
+                            attempt_model,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=cpu_threads or (os.cpu_count() or 1),
+                        )
+                        print(f"[Whisper] ✓ {attempt_model} téléchargé et chargé avec succès")
+                        break
+                    except Exception as e:
+                        print(f"[Whisper] ! Nettoyage échoué: {e}")
+                        # Continuer avec le prochain modèle
+
+        if model is None:
+            raise RuntimeError(
+                f"[Whisper] Impossible de charger un modèle Whisper:\n"
+                f"  Dernière erreur: {last_error}\n"
+                f"\n"
+                f"  SOLUTIONS RECOMMANDÉES:\n"
+                f"  1. Vérifiez votre connexion Internet (minimum 100 Mbps)\n"
+                f"  2. Fermez l'application, attendez 30 secondes\n"
+                f"  3. Ouvrez à nouveau l'application\n"
+                f"  4. Nettoyez le cache manuellement en PowerShell:\n"
+                f"     Remove-Item -Path \"$env:USERPROFILE\\.cache\\huggingface\\hub\\models--*\" -Recurse -Force\n"
+                f"  5. Redémarrez l'ordinateur\n"
+                f"  6. Réinstallez l'application depuis dist\\OnaVideoMaker-Windows.zip"
+            )
 
     print(f"[Whisper] 📝 Transcription en cours... (ne ferme pas l'application)")
     segments, _ = model.transcribe(str(video_path), language="fr", word_timestamps=True)
@@ -727,12 +747,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def get_overlay_coords(position: str, meme_w: int = 320, meme_h: int = 240) -> tuple[str, str]:
-    """Retourne les expressions FFmpeg (x, y) sur une toile 1080x1920."""
+def get_overlay_coords(position: str, meme_w: int = 640, meme_h: int = 480) -> tuple[str, str]:
+    """Retourne les expressions FFmpeg (x, y) sur une toile 1080x1920 avec safe margins."""
+    safe_margin_x = 60  # Margin pour notifications OS
+    safe_margin_y = 100  # Margin pour icônes/barres
+
     positions = {
-        "bottom_right": ("W-w-40", "H-h-140"),
-        "top_right": ("W-w-40", "640"),
-        "bottom_left": ("40", "H-h-140"),
+        # Coin inférieur droit (position par défaut, plus visible)
+        "bottom_right": (f"W-w-{safe_margin_x}", f"H-h-{safe_margin_y}"),
+        # Coin supérieur droit
+        "top_right": (f"W-w-{safe_margin_x}", f"{safe_margin_y}"),
+        # Coin inférieur gauche
+        "bottom_left": (f"{safe_margin_x}", f"H-h-{safe_margin_y}"),
+        # Coin supérieur gauche
+        "top_left": (f"{safe_margin_x}", f"{safe_margin_y}"),
+        # Centre vertical, droit
+        "center_right": (f"W-w-{safe_margin_x}", f"(H-h)/2"),
+        # Centre vertical, gauche
+        "center_left": (f"{safe_margin_x}", f"(H-h)/2"),
+        # Centre complet (moins recommandé, peut couvrir le texte)
+        "center": (f"(W-w)/2", f"(H-h)/2"),
     }
     return positions.get(position, positions["bottom_right"])
 
@@ -967,7 +1001,7 @@ def render_clip_with_ffmpeg(
     ]
 
     current_v = "base_v"
-    meme_w, meme_h = 640, 480
+    meme_w, meme_h = 1080, 810  # Augmenté pour meilleure visibilité (100% de largeur)
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:
             x_expr, y_expr = get_overlay_coords(ov["position"], meme_w, meme_h)
@@ -979,8 +1013,11 @@ def render_clip_with_ffmpeg(
             next_v = f"v_ov_{idx}"
 
             fade_duration = min(0.15, duration * 0.3)
+            # Filtres améliorés : sharpening, contraste, saturation pour visibilité maximale
             filter_parts.append(
                 f"[{ov['meme_idx']}:v]scale={meme_w}:{meme_h}:force_original_aspect_ratio=decrease,"
+                f"pad=w={meme_w}:h={meme_h}:x=(iw-ow)/2:y=(ih-oh)/2:color=black@0.3,"
+                f"eq=contrast=1.1:saturation=1.15,unsharp=lx=5:ly=5:la=1.5,"
                 f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{start_t:.2f}/TB,"
                 f"fade=t=in:st=0:d={fade_duration},"
                 f"fade=t=out:st={duration-fade_duration:.2f}:d={fade_duration}[{m_scaled}];"
@@ -1019,8 +1056,8 @@ def render_clip_with_ffmpeg(
             "-filter_complex", ";".join(filter_parts),
             "-map", "[vout]",
             *audio_maps,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "16",  # CRF 16 : qualité élevée (au lieu de 20)
+            "-c:a", "aac", "-b:a", "256k",  # Bitrate audio 256k (au lieu de 192k)
             str(temp_path),
         ]
         run_ffmpeg(cmd_final)
