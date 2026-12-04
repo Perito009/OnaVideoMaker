@@ -127,8 +127,8 @@ Status: VALIDATIONS PASSED
 Les optimisations sont maintenant actives :
 
 1. Prochaines étapes :
-   a) .\cleanup_cache.ps1  (si besoin)
-   b) .\build.ps1          (rebuild avec les nouvelles optimisations)
+   a) .\\cleanup_cache.ps1  (si besoin)
+   b) .\\build.ps1          (rebuild avec les nouvelles optimisations)
    c) Générer une nouvelle vidéo de test
 
 2. Vérifications visuelles :

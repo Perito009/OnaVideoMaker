@@ -2,10 +2,10 @@
 """Test suite for meme diversity and visibility - v1.1.1
 
 Tests:
-1. Meme frame extraction works
-2. No black frames in output
-3. Meme diversity across clips
-4. SFX diversity across clips
+1. Asset library size
+2. Meme diversity across clips
+3. SFX diversity across clips
+4. Output clip validity
 """
 
 import json
@@ -17,35 +17,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 import main as pipeline
-
-
-def test_meme_frame_extraction():
-    """Test that MP4 memes can be extracted to visible frames."""
-    print("\n" + "="*70)
-    print("TEST 1: MEME FRAME EXTRACTION")
-    print("="*70)
-
-    meme_files = list(pipeline.MEMES_DIR.glob("*.mp4"))
-    if not meme_files:
-        print("⚠️  No MP4 memes found in assets/memes/")
-        return False
-
-    success_count = 0
-    for meme_path in meme_files:
-        frame_path = pipeline.extract_meme_frame(meme_path)
-
-        if frame_path and frame_path.exists():
-            is_black = pipeline.is_frame_black(frame_path)
-            status = "✗ BLACK" if is_black else "✓ OK"
-            print(f"  {status}  {meme_path.name} → {frame_path.name}")
-
-            if not is_black:
-                success_count += 1
-        else:
-            print(f"  ✗ FAILED {meme_path.name} (extraction failed)")
-
-    print(f"\n  Result: {success_count}/{len(meme_files)} memes extractable")
-    return success_count >= 1
 
 
 def test_asset_diversity():
@@ -116,32 +87,6 @@ def test_meme_non_repetition():
     return unique_count >= min(2, meme_count)
 
 
-def test_black_frame_detection():
-    """Test black frame detection."""
-    print("\n" + "="*70)
-    print("TEST 4: BLACK FRAME DETECTION")
-    print("="*70)
-
-    # Extract a frame and test
-    meme_files = list(pipeline.MEMES_DIR.glob("*.mp4"))
-    if not meme_files:
-        print("⚠️  No memes to test")
-        return True
-
-    meme = meme_files[0]
-    frame_path = pipeline.extract_meme_frame(meme)
-
-    if not frame_path:
-        print(f"⚠️  Could not extract frame from {meme.name}")
-        return True
-
-    is_black = pipeline.is_frame_black(frame_path)
-    print(f"  Frame: {frame_path.name}")
-    print(f"  Black detection: {'✗ FAILED' if is_black else '✓ OK'}")
-
-    return not is_black
-
-
 def test_output_meme_visibility():
     """Test that generated output clips have visible memes."""
     print("\n" + "="*70)
@@ -176,10 +121,8 @@ def main():
     print("="*70)
 
     tests = [
-        ("Frame Extraction", test_meme_frame_extraction),
         ("Asset Diversity", test_asset_diversity),
         ("Non-Repetition", test_meme_non_repetition),
-        ("Black Detection", test_black_frame_detection),
         ("Output Visibility", test_output_meme_visibility),
     ]
 

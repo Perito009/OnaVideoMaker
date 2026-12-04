@@ -10,12 +10,12 @@ from pathlib import Path
 
 import requests
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QPixmap, QFont
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
-    QScrollArea, QDialog, QDialogButtonBox,
+    QScrollArea, QDialog, QFrame,
 )
 
 # Doit rester AVANT l'import du pipeline : en mode fenêtré sys.stdout peut être None
@@ -25,7 +25,7 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import main as pipeline  # noqa: E402
-from llm_providers import PROVIDERS, create_client  # noqa: E402
+from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
 APP_VERSION = "1.1.0"
@@ -33,6 +33,128 @@ LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
+
+# Thème sombre « studio » : fond #0b1020, cartes #131a2e, accent indigo → violet
+STYLESHEET = """
+    QWidget { color: #e8ecf7; font-size: 13px; font-family: 'Segoe UI Variable', 'Segoe UI', Arial; }
+    QMainWindow, QDialog, QWidget#root { background: #0b1020; }
+    QToolTip { background: #1a2340; color: #e8ecf7; border: 1px solid #2f3b63; padding: 6px; }
+
+    QFrame#header { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1b2150, stop:1 #2a1b4d);
+                    border: 1px solid #323d6b; border-radius: 16px; }
+    QFrame#header QLabel { background: transparent; }
+    QLabel#logo { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6366f1, stop:1 #d946ef);
+                  color: #ffffff; font-size: 22px; font-weight: 800; border-radius: 12px; }
+    QLabel#appTitle { font-size: 20px; font-weight: 700; color: #ffffff; }
+    QLabel#appSubtitle { color: #aab4d4; font-size: 12px; }
+    QLabel#versionPill { background: #0b1020; color: #a5b4fc; border: 1px solid #3b4780;
+                         border-radius: 11px; padding: 3px 12px; font-size: 11px; font-weight: 600; }
+
+    QGroupBox { background: #131a2e; border: 1px solid #26304d; border-radius: 14px;
+                margin-top: 10px; font-weight: 600; }
+    QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 16px;
+                       padding: 0 8px; color: #a5b4fc; font-size: 12px; }
+
+    QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+        background: #0e1426; border: 1px solid #2a3556; border-radius: 9px; padding: 8px 10px;
+        selection-background-color: #6366f1; selection-color: #ffffff; color: #e8ecf7;
+    }
+    QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border: 1px solid #44528a; }
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QListWidget:focus {
+        border: 1px solid #818cf8; background: #101833;
+    }
+    QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: #5d6788; background: #0c1122; }
+    QComboBox::drop-down { border: 0; background: transparent; width: 28px; }
+    QComboBox::down-arrow { image: url({ARROW_DOWN}); width: 12px; height: 12px; }
+    QSpinBox::up-button, QSpinBox::down-button { border: 0; background: transparent; width: 22px; }
+    QSpinBox::up-arrow { image: url({ARROW_UP}); width: 10px; height: 10px; }
+    QSpinBox::down-arrow { image: url({ARROW_DOWN}); width: 10px; height: 10px; }
+    QComboBox QAbstractItemView { background: #131a2e; color: #e8ecf7; border: 1px solid #2f3b63;
+                                  selection-background-color: #4f46e5; outline: 0; }
+    QPlainTextEdit#logs { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: #c7d2fe; }
+    QListWidget { padding: 4px; }
+    QListWidget::item { padding: 8px 10px; border-radius: 7px; }
+    QListWidget::item:hover { background: #1a2340; }
+    QListWidget::item:selected { background: #3730a3; color: #ffffff; }
+
+    QPushButton { background: #1c2547; border: 1px solid #323f6e; border-radius: 9px; padding: 8px 14px;
+                  color: #e8ecf7; font-weight: 500; }
+    QPushButton:hover { background: #26325f; border: 1px solid #4a5a9c; }
+    QPushButton:pressed { background: #151c38; }
+    QPushButton:focus { border: 2px solid #22d3ee; padding: 7px 13px; }
+    QPushButton:disabled { color: #5d6788; background: #121a30; border: 1px solid #1d2745; }
+    QPushButton#primary { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6366f1, stop:1 #a855f7);
+                          border: 0; padding: 13px 20px; font-size: 14px; font-weight: 700; color: #ffffff; }
+    QPushButton#primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7679f5, stop:1 #b66cf9); }
+    QPushButton#primary:pressed { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4f46e5, stop:1 #9333ea); }
+    QPushButton#primary:focus { border: 2px solid #22d3ee; padding: 11px 18px; }
+    QPushButton#primary:disabled { background: #1c2547; color: #6f7ba3; }
+    QPushButton#danger { background: transparent; border: 1px solid #7f2a43; color: #fb7185; }
+    QPushButton#danger:hover { background: #3a1626; border: 1px solid #f43f5e; }
+    QPushButton#danger:disabled { color: #5d6788; border: 1px solid #1d2745; background: transparent; }
+
+    QProgressBar { background: #0e1426; border: 1px solid #2a3556; border-radius: 9px; min-height: 18px;
+                   text-align: center; color: #ffffff; font-size: 11px; font-weight: 600; }
+    QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #22d3ee, stop:0.5 #6366f1, stop:1 #d946ef);
+                          border-radius: 8px; }
+    QLabel#progressTitle { color: #67e8f9; font-size: 16px; font-weight: 700; }
+    QLabel#timeLabel { color: #aab4d4; }
+    QLabel#updateStatus, QLabel#videoInfo { color: #8b95b3; font-size: 11px; }
+
+    QCheckBox { spacing: 10px; color: #e8ecf7; }
+    QCheckBox::indicator { width: 18px; height: 18px; }
+    QCheckBox::indicator:unchecked { background: #0e1426; border: 1px solid #3a4673; border-radius: 5px; }
+    QCheckBox::indicator:unchecked:hover { border: 1px solid #818cf8; }
+    QCheckBox::indicator:checked { background: #6366f1; border: 1px solid #818cf8; border-radius: 5px;
+                                   image: url({CHECK}); }
+    QCheckBox:focus { color: #ffffff; }
+
+    QScrollArea#cfgScroll, QWidget#cfgContainer { background: transparent; border: 0; }
+    QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+    QScrollBar::handle:vertical { background: #2f3b63; border-radius: 4px; min-height: 28px; }
+    QScrollBar::handle:vertical:hover { background: #4a5a9c; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+    QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+    QScrollBar::handle:horizontal { background: #2f3b63; border-radius: 4px; min-width: 28px; }
+    QScrollBar::handle:horizontal:hover { background: #4a5a9c; }
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+"""
+
+
+def _build_stylesheet() -> str:
+    """Génère les petites icônes (chevrons, coche) référencées par la feuille de style."""
+    from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+    from PySide6.QtCore import QPointF
+    import tempfile
+
+    icon_dir = Path(tempfile.gettempdir()) / f"{APP_NAME}_ui"
+    try:
+        icon_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return STYLESHEET.replace("url({ARROW_DOWN})", "none").replace(
+            "url({ARROW_UP})", "none").replace("url({CHECK})", "none")
+
+    def draw(name: str, points: list[tuple[float, float]], color: str, width: float) -> str:
+        image = QImage(48, 48, QImage.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(color), width)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+        painter.end()
+        path = icon_dir / name
+        image.save(str(path))
+        return path.as_posix()
+
+    return (
+        STYLESHEET
+        .replace("{ARROW_DOWN}", draw("arrow_down.png", [(10, 17), (24, 31), (38, 17)], "#a5b4fc", 5))
+        .replace("{ARROW_UP}", draw("arrow_up.png", [(10, 31), (24, 17), (38, 31)], "#a5b4fc", 5))
+        .replace("{CHECK}", draw("check.png", [(11, 25), (21, 35), (38, 14)], "#ffffff", 6))
+    )
 
 
 class FileDropEdit(QLineEdit):
@@ -138,8 +260,8 @@ class CameraPreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Prévisualisation de la position caméra")
         self.setStyleSheet("""
-            QDialog { background: #111827; }
-            QLabel { color: #e5e7eb; }
+            QDialog { background: #0b1020; }
+            QLabel { color: #e8ecf7; }
         """)
         
         layout = QVBoxLayout(self)
@@ -147,7 +269,7 @@ class CameraPreviewDialog(QDialog):
         
         self.canvas = QLabel()
         self.canvas.setMinimumSize(600, 450)
-        self.canvas.setStyleSheet("background: #000; border: 1px solid #444;")
+        self.canvas.setStyleSheet("background: #000; border: 1px solid #2a3556; border-radius: 10px;")
         self.canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.canvas)
         
@@ -263,30 +385,19 @@ class Worker(QObject):
                 video_duration=video_duration,
             )
             self.progress.emit(40)
+            found = len(clips)
+            clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration)
             if not clips:
-                clip_duration = min(35.0, video_duration)
-                if clip_duration <= 0:
-                    raise ValueError("Impossible de créer un extrait : durée vidéo invalide.")
-                if peaks:
-                    peak = max(peaks, key=lambda item: item.get("hype_score", 0))
-                    center = (peak["start_sec"] + peak["end_sec"]) / 2
-                elif words:
-                    center = (words[0]["start"] + words[-1]["end"]) / 2
-                else:
-                    center = video_duration / 2
-                start = max(0.0, min(center - clip_duration / 2, video_duration - clip_duration))
-                clips = [{
-                    "clip_id": "clip_01",
-                    "start_time": start,
-                    "end_time": start + clip_duration,
-                    "hook_title": "Extrait de secours",
-                    "viral_score": 0,
-                    "reason": "Extrait de secours : le LLM n'a proposé aucun moment.",
-                }]
-                self.log.emit("Aucun extrait proposé par le LLM : création d’un extrait de secours.")
+                raise ValueError("Impossible de créer un extrait : durée vidéo invalide.")
+            if len(clips) > found:
+                self.log.emit(
+                    f"Le LLM a proposé {found} extrait(s) : {len(clips) - found} extrait(s) de secours "
+                    f"ajouté(s) pour atteindre {len(clips)}."
+                )
+            if found == 0:
                 self._notify_low_potential(
                     "Le LLM n'a trouvé aucun extrait à fort potentiel. "
-                    "Le montage va continuer avec un extrait de secours."
+                    "Le montage va continuer avec des extraits de secours."
                 )
             elif all(
                 not isinstance(clip.get("viral_score"), (int, float))
@@ -299,7 +410,7 @@ class Worker(QObject):
                 )
 
             self.log.emit(f"Étape 4/4 : montage de {len(clips)} clip(s)")
-            used_assets = {"memes": set(), "sfx": set()}
+            used_assets = {"memes": set(), "sfx": set(), "queries": set()}
             for i, clip in enumerate(clips):
                 self._check()
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
@@ -338,7 +449,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("OnaVideoMaker — Studio de clipping IA")
-        self.resize(980, 720)
+        self.resize(1160, 820)
+        self.setMinimumSize(980, 640)
         self.settings = load_settings()
         self.thread: QThread | None = None
         self.worker: Worker | None = None
@@ -346,25 +458,37 @@ class MainWindow(QMainWindow):
         self.update_worker: UpdateChecker | None = None
 
         root = QWidget()
+        root.setObjectName("root")
         self.setCentralWidget(root)
-        layout = QHBoxLayout(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setSpacing(18)
+        outer.addWidget(self._build_header())
+        layout = QHBoxLayout()
+        layout.setSpacing(20)
+        outer.addLayout(layout, 1)
 
         # --- Colonne configuration ---
-        cfg_box = QGroupBox("Configuration")
-        form = QFormLayout(cfg_box)
+        ai_box = QGroupBox("Intelligence artificielle")
+        form = self._new_form(ai_box)
         saved_provider = self.settings.get("provider", "OpenAI")
         self._provider = saved_provider if saved_provider in PROVIDERS else "OpenAI"
         self._llm_keys = dict(self.settings.get("llm_keys", {}))
         if "openai_key" in self.settings and "OpenAI" not in self._llm_keys:
             self._llm_keys["OpenAI"] = self.settings["openai_key"]
-        self._llm_models = {self._provider: self.settings.get("model", PROVIDERS[self._provider]["models"][0])}
+        saved_model = self.settings.get("model", PROVIDERS[self._provider]["models"][0])
+        if saved_model in RETIRED_MODELS:
+            saved_model = PROVIDERS[self._provider]["models"][0]
+        self._llm_models = {self._provider: saved_model}
         self.provider = QComboBox()
         self.provider.addItems(list(PROVIDERS))
         self.provider.setCurrentText(self._provider)
         self.llm_key = QLineEdit(self._key_for_provider(self._provider))
         self.llm_key.setEchoMode(QLineEdit.Password)
+        self.llm_key.setPlaceholderText("Colle ta clé API ici…")
         self.giphy_key = QLineEdit(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", "")))
         self.giphy_key.setEchoMode(QLineEdit.Password)
+        self.giphy_key.setPlaceholderText("Optionnel — pour les GIFs…")
         self.remember = QCheckBox("Mémoriser les clés sur ce PC")
         self.remember.setChecked(self.settings.get("remember", False))
         self.model = QComboBox()
@@ -378,7 +502,7 @@ class MainWindow(QMainWindow):
         self.device.setCurrentText(self.settings.get("device", "auto"))
         self.whisper = QComboBox()
         self.whisper.addItems(["small", "medium", "large-v3"])
-        self.whisper.setCurrentText(self.settings.get("whisper_size", "medium"))
+        self.whisper.setCurrentText(self.settings.get("whisper_size", "small"))
         self.cpu_threads = QSpinBox()
         self.cpu_threads.setRange(1, os.cpu_count() or 1)
         self.cpu_threads.setValue(min(int(self.settings.get("cpu_threads", os.cpu_count() or 1)), os.cpu_count() or 1))
@@ -388,10 +512,15 @@ class MainWindow(QMainWindow):
         form.addRow("Clé Giphy", self.giphy_key)
         form.addRow("", self.remember)
         form.addRow("Modèle LLM", self.model)
-        form.addRow("Whisper", self.whisper)
-        form.addRow("Matériel", self.device)
-        form.addRow("Cœurs CPU Whisper", self.cpu_threads)
 
+        stt_box = QGroupBox("Transcription")
+        stt_form = self._new_form(stt_box)
+        stt_form.addRow("Whisper", self.whisper)
+        stt_form.addRow("Matériel", self.device)
+        stt_form.addRow("Cœurs CPU Whisper", self.cpu_threads)
+
+        cam_box = QGroupBox("Webcam")
+        form = self._new_form(cam_box)
         self.auto_cam = QCheckBox("Détecter automatiquement la webcam")
         self.auto_cam.setToolTip("Repère le visage dans la vidéo au lancement. Décoche pour régler la zone à la main.")
         self.auto_cam.setChecked(bool(self.settings.get("auto_cam", False)))
@@ -418,100 +547,147 @@ class MainWindow(QMainWindow):
 
         btn_assets = QPushButton("Ouvrir le dossier des mèmes / SFX")
         btn_assets.clicked.connect(lambda: self._open(pipeline.MEMES_DIR.parent))
-        form.addRow(btn_assets)
+
+        cfg_container = QWidget()
+        cfg_container.setObjectName("cfgContainer")
+        cfg_layout = QVBoxLayout(cfg_container)
+        cfg_layout.setContentsMargins(0, 0, 12, 0)
+        cfg_layout.setSpacing(16)
+        for box in (ai_box, stt_box, cam_box):
+            cfg_layout.addWidget(box)
+        cfg_layout.addWidget(btn_assets)
+        cfg_layout.addStretch(1)
+        cfg_scroll = QScrollArea()
+        cfg_scroll.setObjectName("cfgScroll")
+        cfg_scroll.setWidget(cfg_container)
+        cfg_scroll.setWidgetResizable(True)
+        cfg_scroll.setFrameShape(QFrame.NoFrame)
+        cfg_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        cfg_scroll.setFixedWidth(372)
+        cfg_scroll.viewport().setAutoFillBackground(False)
 
         # --- Colonne principale ---
         right = QVBoxLayout()
+        right.setSpacing(16)
+        source_box = QGroupBox("Source")
+        source = QVBoxLayout(source_box)
+        source.setContentsMargins(16, 24, 16, 14)
+        source.setSpacing(10)
         self.video_edit = FileDropEdit({".mp4", ".mkv", ".mov"})
-        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov) — glisse-dépose ici")
+        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov) — glisse-dépose ici…")
         self.video_edit.textChanged.connect(self._on_video_path_changed)
         b_video = QPushButton("Parcourir…")
         b_video.clicked.connect(self._pick_video)
         self.chat_edit = FileDropEdit({".json"})
-        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel) — glisse-dépose ici")
+        self.chat_edit.setPlaceholderText("Chat Twitch .json (optionnel) — glisse-dépose ici…")
         b_chat = QPushButton("Parcourir…")
         b_chat.clicked.connect(self._pick_chat)
         for edit, btn in ((self.video_edit, b_video), (self.chat_edit, b_chat)):
             row = QHBoxLayout()
+            row.setSpacing(10)
             row.addWidget(edit)
             row.addWidget(btn)
-            right.addLayout(row)
+            source.addLayout(row)
         self.video_info = QLabel("Glisse une vidéo ici ou sélectionne-la pour afficher ses informations.")
         self.video_info.setObjectName("videoInfo")
-        right.addWidget(self.video_info)
+        self.video_info.setWordWrap(True)
+        source.addWidget(self.video_info)
+        right.addWidget(source_box)
 
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.start_btn = QPushButton("Lancer les agents IA et monter les clips")
+        self.start_btn.setObjectName("primary")
+        self.start_btn.setDefault(True)
         self.start_btn.clicked.connect(self._start)
         self.cancel_btn = QPushButton("Annuler")
+        self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
         row.addWidget(self.start_btn, 1)
         row.addWidget(self.cancel_btn)
         right.addLayout(row)
 
+        progress_box = QGroupBox("Progression")
+        progress = QVBoxLayout(progress_box)
+        progress.setContentsMargins(16, 24, 16, 14)
+        progress.setSpacing(8)
         self.progress_title = QLabel("Prêt pour le montage")
         self.progress_title.setObjectName("progressTitle")
-        right.addWidget(self.progress_title)
+        progress.addWidget(self.progress_title)
         self.update_status = QLabel(f"OnaVideoMaker v{APP_VERSION} — vérification des mises à jour…")
         self.update_status.setObjectName("updateStatus")
-        right.addWidget(self.update_status)
+        progress.addWidget(self.update_status)
         self.bar = QProgressBar()
-        right.addWidget(self.bar)
+        progress.addWidget(self.bar)
         self.time_label = QLabel("Durée : 00:00   •   Temps restant : —")
         self.time_label.setObjectName("timeLabel")
-        right.addWidget(self.time_label)
+        progress.addWidget(self.time_label)
         self.logs = QPlainTextEdit()
+        self.logs.setObjectName("logs")
         self.logs.setReadOnly(True)
-        right.addWidget(self.logs, 2)
+        progress.addWidget(self.logs, 1)
+        right.addWidget(progress_box, 2)
 
-        right.addWidget(QLabel("Clips générés (double-clic pour lire) :"))
+        results_box = QGroupBox("Clips générés — double-clic pour lire")
+        results_layout = QVBoxLayout(results_box)
+        results_layout.setContentsMargins(16, 24, 16, 14)
+        results_layout.setSpacing(10)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(lambda it: self._open(Path(it.data(256))))
-        right.addWidget(self.results, 1)
+        results_layout.addWidget(self.results, 1)
         b_out = QPushButton("Ouvrir le dossier de sortie")
         b_out.clicked.connect(lambda: self._open(pipeline.OUTPUT_DIR))
-        right.addWidget(b_out)
+        results_layout.addWidget(b_out)
+        right.addWidget(results_box, 1)
 
-        layout.addWidget(cfg_box, 0)
+        layout.addWidget(cfg_scroll, 0)
         layout.addLayout(right, 1)
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.setInterval(1000)
         self.elapsed_timer.timeout.connect(self._update_elapsed)
         self._started_at = 0.0
-        self.setStyleSheet("""
-            QWidget { background: #0f172a; color: #e2e8f0; font-size: 13px; font-family: 'Segoe UI', Arial; }
-            QGroupBox { background: #1e293b; border: 1px solid #334155; border-radius: 12px;
-                        margin-top: 12px; padding: 14px 10px 10px; font-weight: 600; }
-            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #93c5fd; }
-            QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
-                background: #0f172a; border: 1px solid #334155; border-radius: 7px; padding: 8px;
-                selection-background-color: #3b82f6; color: #e2e8f0;
-            }
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
-                border: 1px solid #3b82f6; outline: none;
-            }
-            QPushButton { background: #3730a3; border: 0; border-radius: 7px; padding: 9px 12px; 
-                          color: #ffffff; font-weight: 500; }
-            QPushButton:hover { background: #4c1d95; }
-            QPushButton:pressed { background: #5b21b6; }
-            QPushButton:disabled { color: #64748b; background: #1e293b; }
-            QProgressBar { background: #0f172a; border: 0; border-radius: 6px; height: 14px;
-                           text-align: center; }
-            QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, 
-                                                               stop:0 #3b82f6, stop:1 #8b5cf6); 
-                                   border-radius: 6px; }
-            QLabel#progressTitle { color: #60a5fa; font-size: 15px; font-weight: 600; padding-top: 5px; }
-            QLabel#timeLabel { color: #94a3b8; padding-bottom: 4px; }
-            QLabel#updateStatus { color: #94a3b8; font-size: 11px; }
-            QLabel#videoInfo { color: #94a3b8; font-size: 11px; }
-            QCheckBox { spacing: 8px; color: #e2e8f0; }
-            QCheckBox::indicator { width: 18px; height: 18px; }
-            QCheckBox::indicator:unchecked { background: #1e293b; border: 1px solid #334155; border-radius: 3px; }
-            QCheckBox::indicator:checked { background: #3b82f6; border: 1px solid #3b82f6; }
-        """)
+        for button in self.findChildren(QPushButton):
+            button.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet(_build_stylesheet())
         self._refresh_results()
         QTimer.singleShot(1200, self._check_for_updates)
+
+    @staticmethod
+    def _new_form(box: QGroupBox) -> QFormLayout:
+        form = QFormLayout(box)
+        form.setContentsMargins(16, 24, 16, 14)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        return form
+
+    @staticmethod
+    def _build_header() -> QFrame:
+        header = QFrame()
+        header.setObjectName("header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(18, 14, 18, 14)
+        row.setSpacing(14)
+        logo = QLabel("O")
+        logo.setObjectName("logo")
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setFixedSize(44, 44)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        title = QLabel(APP_NAME)
+        title.setObjectName("appTitle")
+        subtitle = QLabel("Studio de clipping IA — transforme tes VODs en clips viraux")
+        subtitle.setObjectName("appSubtitle")
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        pill = QLabel(f"v{APP_VERSION}")
+        pill.setObjectName("versionPill")
+        row.addWidget(logo)
+        row.addLayout(titles, 1)
+        row.addWidget(pill)
+        return header
 
     def _key_for_provider(self, provider: str) -> str:
         return self._llm_keys.get(provider, os.getenv(PROVIDERS[provider]["env_key"], ""))
@@ -686,19 +862,26 @@ class MainWindow(QMainWindow):
         # Tester la connexion LLM avant de lancer le traitement
         try:
             test_client = create_client(self._provider, self.llm_key.text().strip())
-            test_client.chat.completions.create(
+            chat_completion(
+                test_client,
                 model=self.model.currentText().strip(),
                 messages=[{"role": "user", "content": "test"}],
-                max_tokens=1,
-                timeout=(2, 5),
+                max_tokens=256,
+                timeout=(5, 30),
             )
         except Exception as exc:
-            QMessageBox.critical(
-                self, APP_NAME,
-                f"Erreur de connexion {self._provider}:\n{exc}\n\n"
-                f"Vérifiez votre clé API et votre connexion réseau."
-            )
-            return
+            # Un modèle à raisonnement peut épuiser ce petit budget : il a répondu, donc clé et modèle sont valides
+            if "output limit was reached" in str(exc):
+                pass
+            else:
+                hint = ("Ce modèle n'est plus disponible : choisis-en un autre dans « Modèle LLM »."
+                        if "model_not_found" in str(exc) else
+                        "Vérifiez votre clé API et votre connexion réseau.")
+                QMessageBox.critical(
+                    self, APP_NAME,
+                    f"Erreur de connexion {self._provider}:\n{exc}\n\n{hint}"
+                )
+                return
 
         chat = Path(self.chat_edit.text().strip()) if self.chat_edit.text().strip() else None
         if chat and not chat.is_file():
@@ -783,6 +966,7 @@ class MainWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

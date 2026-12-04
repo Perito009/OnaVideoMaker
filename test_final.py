@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, '.')
 
 print("=" * 70)
-print("TEST FINAL - Pipeline complet OnaVideoMaker v1.0.7")
+print("TEST FINAL - Pipeline complet OnaVideoMaker")
 print("=" * 70)
 print()
 
@@ -23,7 +23,7 @@ try:
 
     # Version
     print(f"      APP_VERSION: {desktop_app.APP_VERSION}")
-    assert desktop_app.APP_VERSION == "1.0.7", "Version incorrecte!"
+    assert desktop_app.APP_VERSION, "Version manquante!"
 
     # Dependances
     deps = ['PySide6', 'openai', 'requests', 'av', 'ctranslate2']

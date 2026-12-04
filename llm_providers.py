@@ -1,12 +1,12 @@
 """Fournisseurs compatibles avec l'API Chat Completions."""
-from openai import OpenAI
+from openai import BadRequestError, OpenAI
 
 
 PROVIDERS = {
     "OpenAI": {
         "base_url": "https://api.openai.com/v1",
         "env_key": "OPENAI_API_KEY",
-        "models": ("gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"),
+        "models": ("gpt-4o-mini", "gpt-6-luna", "gpt-4.1-mini"),
     },
     "Groq": {
         "base_url": "https://api.groq.com/openai/v1",
@@ -30,6 +30,9 @@ PROVIDERS = {
     },
 }
 
+# Modèles arrêtés par le fournisseur : un réglage enregistré avec l'un d'eux est remplacé par le modèle par défaut
+RETIRED_MODELS = frozenset({"gpt-4.1-nano"})
+
 
 def create_client(provider: str, api_key: str) -> OpenAI:
     if provider not in PROVIDERS:
@@ -37,3 +40,24 @@ def create_client(provider: str, api_key: str) -> OpenAI:
     if not api_key.strip():
         raise ValueError(f"Renseigne ta clé API {provider}.")
     return OpenAI(api_key=api_key.strip(), base_url=PROVIDERS[provider]["base_url"])
+
+
+def chat_completion(client: OpenAI, **kwargs):
+    """Appelle Chat Completions en adaptant les paramètres refusés par certains modèles.
+
+    Les modèles récents (ex. gpt-6) exigent `max_completion_tokens` à la place de `max_tokens`
+    et n'acceptent pas toujours `temperature`.
+    """
+    for _ in range(2):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except BadRequestError as exc:
+            if exc.code not in ("unsupported_parameter", "unsupported_value") or exc.param not in kwargs:
+                raise
+            if exc.param == "max_tokens":
+                kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+            elif exc.param == "temperature":
+                del kwargs["temperature"]
+            else:
+                raise
+    return client.chat.completions.create(**kwargs)

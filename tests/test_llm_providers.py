@@ -181,6 +181,214 @@ def test_mistral_selection_loads_environment_key_and_preserves_provider_keys(win
     assert window.llm_key.text() == "updated-mistral-key"
 
 
+def test_chat_completion_adapts_to_models_with_restricted_parameters():
+    seen = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        for param, code in (("max_tokens", "unsupported_parameter"), ("temperature", "unsupported_value")):
+            if param in body:
+                return httpx.Response(400, json={"error": {
+                    "message": f"{param} not supported", "type": "invalid_request_error",
+                    "param": param, "code": code}})
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0, "model": "test",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+
+    client = OpenAI(api_key="k", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    reply = llm_providers.chat_completion(
+        client, model="m", messages=[{"role": "user", "content": "x"}], max_tokens=1, temperature=0.5)
+    assert reply.choices[0].message.content == "ok"
+    assert "max_completion_tokens" in seen[-1] and "max_tokens" not in seen[-1] and "temperature" not in seen[-1]
+
+
+def test_chat_completion_does_not_hide_other_errors():
+    def handle(request):
+        return httpx.Response(400, json={"error": {"message": "bad", "type": "invalid_request_error",
+                                                   "param": "model", "code": "model_not_found"}})
+
+    client = OpenAI(api_key="k", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    with pytest.raises(Exception, match="bad"):
+        llm_providers.chat_completion(client, model="m", messages=[], max_tokens=1)
+
+
+def test_start_accepts_reasoning_model_that_exhausts_the_probe_budget(window, tmp_path, monkeypatch):
+    client = MagicMock()
+    client.chat.completions.create.side_effect = Exception(
+        "Could not finish the message because max_tokens or model output limit was reached.")
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: client)
+    monkeypatch.setattr(desktop_app, "save_settings", lambda data: None)
+    monkeypatch.setattr(desktop_app, "QThread", MagicMock())
+    worker_class = MagicMock()
+    monkeypatch.setattr(desktop_app, "Worker", worker_class)
+    critical = MagicMock()
+    monkeypatch.setattr(desktop_app.QMessageBox, "critical", critical)
+    video = tmp_path / "video.mp4"
+    video.touch()
+    window.video_edit.setText(str(video))
+    window.llm_key.setText("key")
+    window._start()
+    critical.assert_not_called()
+    worker_class.assert_called_once()
+    window.thread = None
+    window.worker = None
+
+
+def _fake_llm(plan):
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices = [
+        MagicMock(message=MagicMock(content=json.dumps(plan)))]
+    return client
+
+
+def test_repeated_meme_search_query_is_replaced_by_another_meme():
+    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "",
+                          "search_meme_query": "confused travolta", "sfx_file": "", "position": "bottom_right"}]}
+    clip = {"start_time": 0, "end_time": 10}
+    used = {"memes": set(), "sfx": set(), "queries": set()}
+
+    first = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
+                                 used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
+    assert first["overlays"][0]["search_meme_query"] == "confused travolta"
+
+    second = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
+                                  used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
+    assert second["overlays"][0]["search_meme_query"] not in ("", "confused travolta")
+
+    third = pipeline.run_agent_2(clip, [], {"available_memes": ["local.mp4"], "available_sfx": []},
+                                 used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
+    assert third["overlays"][0]["meme_file"] == "local.mp4"
+    assert third["overlays"][0]["search_meme_query"] == ""
+
+
+def test_cut_ending_on_clip_end_survives_float_rounding():
+    clip_duration = 71.58 - 33.68
+    assert pipeline.validate_cut_times([{"start": 30.68, "end": 37.9}], clip_duration) > 0
+    with pytest.raises(ValueError):
+        pipeline.validate_cut_times([{"start": 30.68, "end": 38.5}], clip_duration)
+
+
+def test_giphy_download_uses_the_mp4_file_not_the_page_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
+    urls = []
+
+    def fake_get(url, **kwargs):
+        urls.append(url)
+        response = MagicMock()
+        response.json.return_value = {"data": [{
+            "url": "https://giphy.com/gifs/page",
+            "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
+        }]}
+        response.content = b"video"
+        return response
+
+    monkeypatch.setattr(pipeline.requests, "get", fake_get)
+    assert pipeline.fetch_meme_from_web("shocked cat") == "web_shocked_cat.mp4"
+    assert urls[-1] == "https://media.giphy.com/clip.mp4"
+
+
+def test_sfx_replacement_never_picks_the_same_file():
+    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "",
+                          "sfx_file": "a.mp3", "position": "bottom_right"}]}
+    used = {"memes": set(), "sfx": {"a.mp3"}, "queries": set()}
+    result = pipeline.run_agent_2({"start_time": 0, "end_time": 10}, [],
+                                  {"available_memes": [], "available_sfx": ["a.mp3", "b.mp3"]},
+                                  used_assets=used, llm_client=_fake_llm(plan))
+    assert result["overlays"][0]["sfx_file"] == "b.mp3"
+
+
+def _fake_segments():
+    word = MagicMock(word=" salut ", start=0.123, end=0.456)
+    return [MagicMock(words=[word]), MagicMock(words=None)]
+
+
+def test_whisper_uses_batched_pipeline_with_fast_options(monkeypatch):
+    calls = {}
+
+    class FakeBatched:
+        def __init__(self, model):
+            calls["model"] = model
+
+        def transcribe(self, path, **kwargs):
+            calls["kwargs"] = kwargs
+            return _fake_segments(), None
+
+    monkeypatch.setattr(pipeline, "BatchedInferencePipeline", FakeBatched)
+    model = MagicMock()
+    words = pipeline._transcribe_words(model, Path("v.mp4"), on_gpu=False)
+    assert words == [{"word": "salut", "start": 0.12, "end": 0.46}]
+    assert calls["model"] is model
+    assert calls["kwargs"]["batch_size"] == 8 and calls["kwargs"]["beam_size"] == 1
+
+
+def test_whisper_falls_back_to_standard_mode_with_vad(monkeypatch):
+    class BrokenBatched:
+        def __init__(self, model):
+            raise RuntimeError("no batch")
+
+    monkeypatch.setattr(pipeline, "BatchedInferencePipeline", BrokenBatched)
+    model = MagicMock()
+    model.transcribe.return_value = (_fake_segments(), None)
+    words = pipeline._transcribe_words(model, Path("v.mp4"), on_gpu=True)
+    assert [w["word"] for w in words] == ["salut"]
+    kwargs = model.transcribe.call_args.kwargs
+    assert kwargs["vad_filter"] is True and kwargs["beam_size"] == 1
+
+
+def test_minimum_three_clips_even_without_potential():
+    words = [{"word": "mot", "start": float(t), "end": t + 0.5} for t in range(0, 600, 2)]
+    ai_clip = {"clip_id": "clip_01", "start_time": 100.0, "end_time": 140.0, "hook_title": "IA", "viral_score": 4.0}
+    clips = pipeline.ensure_minimum_clips([ai_clip], words, [], 600.0)
+    assert len(clips) == 3
+    assert clips[0] is ai_clip
+    assert len({c["clip_id"] for c in clips}) == 3
+    spans = sorted((c["start_time"], c["end_time"]) for c in clips)
+    assert all(a_end <= b_start for (_, a_end), (b_start, _) in zip(spans, spans[1:]))
+    assert all(0 <= c["start_time"] and c["end_time"] <= 600 for c in clips)
+    assert pipeline.ensure_minimum_clips(clips, words, [], 600.0) == clips
+    assert len(pipeline.ensure_minimum_clips([], words, [], 600.0)) == 3
+
+
+def test_minimum_clips_prefers_busy_windows_and_chat_peaks():
+    words = [{"word": "x", "start": float(t), "end": t + 0.4} for t in range(300, 340)]
+    peaks = [{"start_sec": 500.0, "end_sec": 520.0, "hype_score": 50}]
+    clips = pipeline.ensure_minimum_clips([], words, peaks, 600.0, minimum=2)
+    starts = [c["start_time"] for c in clips]
+    assert any(s <= 340 and s + 35 >= 300 for s in starts)
+    assert any(s <= 510 <= s + 35 for s in starts)
+
+
+def test_subtitles_glue_elisions_back_to_the_previous_word(tmp_path):
+    words = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25}
+             for i, w in enumerate(["raconte", "l", "'histoire", "j", "'ai", "dit"])]
+    ass = tmp_path / "s.ass"
+    pipeline.build_ass_subtitles(words, 0.0, 10.0, ass)
+    text = ass.read_text(encoding="utf-8")
+    assert "l'histoire" in text and "j'ai" in text and " 'histoire" not in text and " 'ai" not in text
+
+
+def test_progress_and_results_are_shown_in_the_window(window, tmp_path):
+    window._update_progress(42)
+    assert window.bar.value() == 42
+    assert "42%" in window.progress_title.text()
+    clip = tmp_path / "clip_01.mp4"
+    window._add_result(str(clip))
+    assert window.results.item(0).text() == "clip_01.mp4"
+    assert window.results.item(0).data(256) == str(clip)
+    assert not window.cancel_btn.isEnabled() and window.start_btn.isEnabled()
+
+
+def test_retired_saved_model_falls_back_to_default(qt_app, monkeypatch):
+    monkeypatch.setattr(desktop_app.QTimer, "singleShot", lambda *args: None)
+    monkeypatch.setattr(desktop_app, "load_settings", lambda: {"provider": "OpenAI", "model": "gpt-4.1-nano"})
+    win = desktop_app.MainWindow()
+    assert win.model.currentText() == llm_providers.PROVIDERS["OpenAI"]["models"][0]
+    assert "gpt-4.1-nano" not in llm_providers.PROVIDERS["OpenAI"]["models"]
+    win.close()
+
+
 @pytest.mark.parametrize("remember", [False, True])
 def test_settings_migrate_old_key_and_respect_remember(qt_app, tmp_path, monkeypatch, remember):
     monkeypatch.setattr(desktop_app.QTimer, "singleShot", lambda *args: None)
@@ -191,6 +399,7 @@ def test_settings_migrate_old_key_and_respect_remember(qt_app, tmp_path, monkeyp
     monkeypatch.setattr(desktop_app, "save_settings", lambda data: saved.append(data))
     monkeypatch.setattr(desktop_app, "QThread", MagicMock())
     monkeypatch.setattr(desktop_app, "Worker", MagicMock())
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: MagicMock())
     win = desktop_app.MainWindow()
     assert win.llm_key.text() == "old-key"
     assert win.model.currentText() == "gpt-4.1-mini"
@@ -268,7 +477,7 @@ def test_ffmpeg_retries_with_installed_version_when_bundled_dll_is_missing(tmp_p
     pipeline.run_ffmpeg(["ffmpeg", "-version"])
     pipeline.run_ffmpeg(["ffmpeg", "-version"])
     assert [call[0] for call in calls] == [str(bundled), str(installed), str(installed)]
-    assert "bibliothèque manquante" in capsys.readouterr().out
+    assert "DLL manquante" in capsys.readouterr().out
 
 
 def test_ffmpeg_reports_missing_dll_without_an_alternative(tmp_path, monkeypatch):
@@ -278,7 +487,7 @@ def test_ffmpeg_reports_missing_dll_without_an_alternative(tmp_path, monkeypatch
     monkeypatch.setattr(pipeline.shutil, "which", lambda name: None)
     monkeypatch.setattr(pipeline.subprocess, "run", lambda cmd, **kwargs:
                         subprocess.CompletedProcess(cmd, 0xC0000135, stderr=b""))
-    with pytest.raises(RuntimeError, match="bibliothèque nécessaire à FFmpeg"):
+    with pytest.raises(RuntimeError, match="bibliothèque système est manquante"):
         pipeline.run_ffmpeg(["ffmpeg", "-version"])
 
 
