@@ -83,6 +83,7 @@ def test_worker_routes_both_agents_to_selected_provider(provider, tmp_path, monk
         assert body["model"] == cfg["model"]
         assert body["response_format"] == {"type": "json_object"}
     assert rendered[0][1] == clip
+    assert rendered[0][5] == {"cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20}
     assert json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))["cuts_to_keep"]
 
 

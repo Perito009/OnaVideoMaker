@@ -26,6 +26,11 @@ Lien de telechargement windows : [Télécharger](https://github.com/Perito009/On
 - Bruitages et musique de fond
 - Plusieurs modèles de sortie
 
+Les mèmes vidéo et GIF sont animés et répétés pendant leur durée prévue ; les
+images restent affichées pendant toute la durée de l'overlay. Les sous-titres,
+zooms et overlays suivent les coupes, et les transitions demandées sont des
+fondus au noir et audio qui ne raccourcissent pas le clip.
+
 ### 🔗 **Intégrations LLM**
 - OpenAI (GPT-4, GPT-4o)
 - Groq

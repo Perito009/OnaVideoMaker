@@ -156,6 +156,19 @@ def validate_cut_times(cuts: list[dict] | None, clip_duration: float) -> float:
     return total
 
 
+def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tuple[float, float]]:
+    """Map an interval in the original clip onto the concatenated timeline."""
+    mapped = []
+    offset = 0.0
+    for cut in cuts:
+        cut_start, cut_end = float(cut["start"]), float(cut["end"])
+        overlap_start, overlap_end = max(start, cut_start), min(end, cut_end)
+        if overlap_start < overlap_end:
+            mapped.append((offset + overlap_start - cut_start, offset + overlap_end - cut_start))
+        offset += cut_end - cut_start
+    return mapped
+
+
 def detect_facecam(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
     """Repre la webcam (visage) dans un coin de la vido.
 
@@ -551,7 +564,7 @@ AGENT_2_SYSTEM_PROMPT = """Tu es un monteur vido dynamique spcialis dans le gami
 Rgles strictes :
 - Jump cuts : liste les intervalles  conserver dans "cuts_to_keep". limine les silences > 0.7s. Si aucun silence notable n'est prsent, garde [{"start": 0.0, "end": dure_totale}].
 - Zooms : ajoute des entres dans "zoom_events" (max 1 zoom toutes les 6 secondes).
-- Crossfades : ajoute des transitions fluides entre les jump-cuts dans "crossfades" (dure: 0.2-0.5s). Les crossfades adoucissent les coupures pour plus de fluidit.
+- Crossfades : indique les coupures a adoucir dans "crossfades" (duree: 0.2-0.5s). Elles produisent des fondus au noir et audio sans raccourcir la timeline.
 - Overlays (Mmes & SFX) : Maximum 1  2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne rutilise PAS le mme mme ou SFX pour plusieurs clips - utilise des fichiers diffrents.
   1. Cherche D'ABORD un fichier pertinent dans "available_memes". Si tu en trouves un, mets son nom exact dans "meme_file" et laisse "search_meme_query" vide ("").
   2. Si AUCUN fichier local ne correspond  la blague ou raction, laisse "meme_file" vide ("") et indique 2  3 mots-cls simples en anglais dans "search_meme_query" (ex: "shocked cat", "crying jordan", "explosion") pour le tlcharger automatiquement sur Internet.
@@ -807,8 +820,8 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,56,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,2,2,10,10,10,1
-Style: Accent,Arial,60,&H0000FFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,110,110,0,0,1,4,3,2,10,10,10,1
+Style: Default,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,200,1
+Style: Accent,Arial,68,&H0000FFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,200,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -820,7 +833,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             "end": min(clip_end - clip_start, w["end"] - clip_start),
         }
         for w in words_data
-        if w["end"] >= clip_start and w["start"] <= clip_end
+        if w["end"] > clip_start and w["start"] < clip_end
     ]
 
     events = []
@@ -836,12 +849,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             group_size = 2
 
         group = relevant[i : i + group_size]
+        for j in range(1, len(group)):
+            if group[j]["start"] - group[j - 1]["end"] > 0.5:
+                group = group[:j]
+                group_size = j
+                break
         if not group:
             break
 
         s_t = format_ass_time(group[0]["start"])
-        e_t = format_ass_time(max(group[-1]["end"], group[0]["start"] + 0.4))
-        text = " ".join(g["word"] for g in group).replace("\n", " ")
+        e_t = format_ass_time(min(clip_end - clip_start, max(group[-1]["end"], group[0]["start"] + 0.4)))
+        text = " ".join(g["word"].strip() for g in group).replace("\n", " ")
+        text = text.replace("\\", "").replace("{", "").replace("}", "")
 
         # Alterner styles tous les 5 mots pour effet visuel (v1.1.0)
         style = "Accent" if (event_count % 5) == 0 else "Default"
@@ -913,17 +932,27 @@ def _merge_with_crossfades(part_files: list[Path], output_path: Path, crossfades
         if i < n_inputs - 1 and i in crossfade_durations:
             fade_duration_out = crossfade_durations[i]
 
-        filter_expr = f"[{i}:v]"
-        if fade_duration_in > 0.001 or fade_duration_out > 0.001:
-            filter_expr += f"fade=t=in:st=0:d={fade_duration_in:.2f},fade=t=out:st=250:d={fade_duration_out:.2f}"
+        part_duration = get_video_duration(part_files[i])
+        filter_expr = f"[{i}:v]setpts=PTS-STARTPTS"
+        if fade_duration_in > 0.001:
+            filter_expr += f",fade=t=in:st=0:d={min(fade_duration_in, part_duration / 2):.3f}"
+        if fade_duration_out > 0.001:
+            fade_out = min(fade_duration_out, part_duration / 2)
+            filter_expr += f",fade=t=out:st={part_duration - fade_out:.3f}:d={fade_out:.3f}"
         filter_expr += f"[v{i}]"
         filter_parts.append(filter_expr)
+        audio_filter = f"[{i}:a]asetpts=PTS-STARTPTS"
+        if fade_duration_in > 0.001:
+            audio_filter += f",afade=t=in:st=0:d={min(fade_duration_in, part_duration / 2):.3f}"
+        if fade_duration_out > 0.001:
+            audio_filter += f",afade=t=out:st={part_duration - fade_out:.3f}:d={fade_out:.3f}"
+        filter_parts.append(audio_filter + f"[a{i}]")
 
     concat_expr = "".join(f"[v{i}]" for i in range(n_inputs))
     concat_expr += f"concat=n={n_inputs}:v=1:a=0[vout]"
     filter_parts.append(concat_expr)
 
-    audio_expr = "".join(f"[{i}:a]" for i in range(n_inputs))
+    audio_expr = "".join(f"[a{i}]" for i in range(n_inputs))
     audio_expr += f"concat=n={n_inputs}:v=0:a=1[aout]"
     filter_parts.append(audio_expr)
 
@@ -1013,7 +1042,15 @@ def render_clip_with_ffmpeg(
 
     # 2. Gnrer le fichier de sous-titres .ass
     ass_path = clip_work_dir / "subs.ass"
-    build_ass_subtitles(words_data, base_start, float(clip_info["end_time"]), ass_path)
+    cuts = plan["cuts_to_keep"]
+    mapped_words = []
+    for word in words_data:
+        for start, end in _map_interval_to_cuts(
+            float(word["start"]) - base_start, float(word["end"]) - base_start, cuts
+        ):
+            mapped_words.append({"word": word["word"], "start": start, "end": end})
+    mapped_words.sort(key=lambda word: word["start"])
+    build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path)
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
     # 3. Prparer les entres FFmpeg (vido source + mmes locaux ou web + SFX) - v1.1.1 Fix MP4 memes
@@ -1022,6 +1059,13 @@ def render_clip_with_ffmpeg(
 
     valid_overlays = []
     for ov in plan.get("overlays", []):
+        overlay_time = float(ov.get("time", 0.0))
+        overlay_duration = max(0.3, float(ov.get("duration", 2.0)))
+        mapped_overlay = _map_interval_to_cuts(overlay_time, overlay_time + overlay_duration, cuts)
+        if not mapped_overlay or not any(float(cut["start"]) <= overlay_time < float(cut["end"]) for cut in cuts):
+            print(f"[Overlay] Ignore : debut hors des segments conserves ({overlay_time:.2f}s)")
+            continue
+        start_t, end_t = mapped_overlay[0]
         meme_name = ov.get("meme_file", "").strip()
         search_query = ov.get("search_meme_query", "").strip()
         if not meme_name and search_query:
@@ -1036,34 +1080,28 @@ def render_clip_with_ffmpeg(
 
         meme_idx = None
         if meme_path and meme_path.exists() and meme_path.is_file():
-            # v1.1.1 Fix: Extract frame from MP4 instead of using as direct input
-            if meme_path.suffix.lower() == ".mp4":
-                meme_time = max(0.5, float(ov.get("time", 0.0)))  # Extract frame at meme start time
-                frame_path = extract_meme_frame(meme_path, min(meme_time, 1.0))
-
-                if frame_path and not is_frame_black(frame_path):
-                    inputs.extend(["-i", str(frame_path)])
-                    meme_idx = input_idx
-                    input_idx += 1
-                    print(f"[Overlay] OK Meme: {meme_path.name}  Frame extrait")
-                else:
-                    print(f"[Overlay] WARN Meme noir detecte, ignore: {meme_path.name}")
+            if meme_path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                inputs.extend(["-loop", "1", "-i", str(meme_path)])
             else:
-                # PNG/JPG utilis directement
-                inputs.extend(["-i", str(meme_path)])
-                meme_idx = input_idx
-                input_idx += 1
+                inputs.extend(["-stream_loop", "-1", "-i", str(meme_path)])
+            meme_idx = input_idx
+            input_idx += 1
+            print(f"[Overlay] Meme: {meme_path.name}")
+        elif meme_name:
+            print(f"[Overlay] WARN Meme introuvable: {meme_name}")
 
         sfx_idx = None
         if sfx_path and sfx_path.exists() and sfx_path.is_file():
             inputs.extend(["-i", str(sfx_path)])
             sfx_idx = input_idx
             input_idx += 1
+        elif sfx_name:
+            print(f"[Overlay] WARN SFX introuvable: {sfx_name}")
 
         if meme_idx is not None or sfx_idx is not None:
             valid_overlays.append({
-                "time": max(0.0, float(ov.get("time", 0.0))),
-                "duration": max(0.3, float(ov.get("duration", 2.0))),
+                "time": start_t,
+                "duration": end_t - start_t,
                 "position": ov.get("position", "bottom_right"),
                 "meme_idx": meme_idx,
                 "sfx_idx": sfx_idx,
@@ -1072,10 +1110,7 @@ def render_clip_with_ffmpeg(
     # 4. Construire le graphe de filtres vido (Cadrage 9:16 + Zooms + Mmes + Sous-titres)
 
     # Appliquer color grading automatique (enhancement)
-    color_enhance = "eq=brightness=0.05:contrast=1.15:saturation=1.08"
-
-    # Appliquer vignette effect (subtle)
-    vignette = "vignette=angle=PI/4:mode=forward"
+    color_enhance = "eq=brightness=0.01:contrast=1.03:saturation=1.04"
 
     cam_zoom_expr = "1.0"
     game_zoom_expr = "1.0"
@@ -1087,16 +1122,13 @@ def render_clip_with_ffmpeg(
         if not (0 <= z_start < z_end):
             print(f"[Validation] WARN  Zoom invalide ignor: start={z_start}, end={z_end}")
             continue
-        if z_start < 0 or z_end > expected_duration:
-            print(f"[Validation] WARN  Zoom en dehors du clip ignor: {z_start}-{z_end}s (clip: 0-{expected_duration}s)")
-            continue
-
         scale = min(1.35, max(1.0, float(z.get("scale", 1.12))))
         target = z.get("target", "facecam")
-        if target == "gameplay":
-            game_zoom_expr = f"if(between(t,{z_start:.2f},{z_end:.2f}),{scale:.2f},{game_zoom_expr})"
-        else:
-            cam_zoom_expr = f"if(between(t,{z_start:.2f},{z_end:.2f}),{scale:.2f},{cam_zoom_expr})"
+        for mapped_start, mapped_end in _map_interval_to_cuts(z_start, z_end, cuts):
+            if target == "gameplay":
+                game_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{game_zoom_expr})"
+            else:
+                cam_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{cam_zoom_expr})"
 
     cam_zoom = (f",scale=w='trunc(iw*({cam_zoom_expr})/2)*2':h='trunc(ih*({cam_zoom_expr})/2)*2':eval=frame,"
                 "crop=1080:624:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
@@ -1105,22 +1137,25 @@ def render_clip_with_ffmpeg(
     
     # Utilise la dtection de camra ou les coordonnes par dfaut
     if detected_camera:
-        facecam_crop_spec = f"{detected_camera['cam_w']}:{detected_camera['cam_h']}:{detected_camera['cam_x']}:{detected_camera['cam_y']}"
+        facecam_crop_spec = (
+            f"iw*{detected_camera['cam_w'] / 1920:.6f}:ih*{detected_camera['cam_h'] / 1080:.6f}:"
+            f"iw*{detected_camera['cam_x'] / 1920:.6f}:ih*{detected_camera['cam_y'] / 1080:.6f}"
+        )
     else:
         facecam_crop_spec = FACECAM_CROP
     
     filter_parts = [
         f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
         f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom},"
-        f"{color_enhance},{vignette}[cam]",
+        f"{color_enhance}[cam]",
         f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
         f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom},"
-        f"{color_enhance},{vignette}[game]",
+        f"{color_enhance}[game]",
         f"[cam][game]vstack=inputs=2[base_v]",
     ]
 
     current_v = "base_v"
-    meme_w, meme_h = 1080, 810  # Augment pour meilleure visibilit (100% de largeur)
+    meme_w, meme_h = 720, 540
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:
             x_expr, y_expr = get_overlay_coords(ov["position"], meme_w, meme_h)
@@ -1128,19 +1163,16 @@ def render_clip_with_ffmpeg(
             end_t = start_t + ov["duration"]
             duration = ov["duration"]
             m_scaled = f"m_scaled_{idx}"
-            m_faded = f"m_faded_{idx}"
             next_v = f"v_ov_{idx}"
 
             fade_duration = min(0.15, duration * 0.3)
-            # Filtres amliors : sharpening, contraste, saturation pour visibilit maximale
             filter_parts.append(
                 f"[{ov['meme_idx']}:v]scale={meme_w}:{meme_h}:force_original_aspect_ratio=decrease,"
-                f"pad=w={meme_w}:h={meme_h}:x=(iw-ow)/2:y=(ih-oh)/2:color=black@0.3,"
-                f"eq=contrast=1.1:saturation=1.15,unsharp=lx=5:ly=5:la=1.5,"
-                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{start_t:.2f}/TB,"
-                f"fade=t=in:st=0:d={fade_duration},"
-                f"fade=t=out:st={duration-fade_duration:.2f}:d={fade_duration}[{m_scaled}];"
-                f"[{current_v}][{m_scaled}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_t:.2f},{end_t:.2f})':eof_action=pass[{next_v}]"
+                f"setsar=1,format=rgba,setpts=PTS-STARTPTS,"
+                f"fade=t=in:st=0:d={fade_duration:.3f}:alpha=1,"
+                f"fade=t=out:st={duration-fade_duration:.3f}:d={fade_duration:.3f}:alpha=1,"
+                f"setpts=PTS+{start_t:.3f}/TB[{m_scaled}];"
+                f"[{current_v}][{m_scaled}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_t:.3f},{end_t:.3f})':shortest=1[{next_v}]"
             )
             current_v = next_v
 
@@ -1152,9 +1184,7 @@ def render_clip_with_ffmpeg(
     # tape 1: Audio original avec normalisation basique (volume + normalisation loudness)
     # Note: 'anorm' n'existe pas dans toutes les versions FFmpeg
     # Utiliser 'loudnorm' (EBU R128) ou 'volume' selon dispo
-    a_norm_label = "a_norm_0"
-    filter_parts.append(f"[0:a]volume=1.0[{a_norm_label}]")  # Volume de base
-    sfx_streams = [f"[{a_norm_label}]"]
+    sfx_streams = ["[0:a]"]
 
     for idx, ov in enumerate(valid_overlays):
         if ov["sfx_idx"] is not None:
@@ -1174,11 +1204,10 @@ def render_clip_with_ffmpeg(
             sfx_streams.append(f"[{s_delayed}]")
 
     if len(sfx_streams) > 1:
-        # tape 4: Mlanger AVEC compresseur + limiter
+        # Preserve the voice level while limiting peaks from overlapping effects.
         filter_parts.append(
-            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first,"
-            f"acompressor=threshold=0.1:ratio=4:attack=5:release=50,"
-            f"alimiter=limit=0.9999999:attack=5:release=50[aout]"
+            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:normalize=0,"
+            f"alimiter=limit=0.95:level=0[aout]"
         )
         audio_maps = ["-map", "[aout]"]
     else:
@@ -1209,8 +1238,8 @@ def render_clip_with_ffmpeg(
         tolerance = min(expected_duration * 0.2, max(0.1, expected_duration * 0.02))
         if actual_duration + tolerance < expected_duration:
             raise RuntimeError(
-                f"Rendu tronqu : dure obtenue {actual_duration:.2f} s, "
-                f"dure attendue {expected_duration:.2f} s. Le clip n'a pas t export."
+                f"Rendu tronqué : durée obtenue {actual_duration:.2f} s, "
+                f"durée attendue {expected_duration:.2f} s. Le clip n'a pas été exporté."
             )
         temp_path.replace(output_path)
     finally:

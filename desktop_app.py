@@ -251,6 +251,7 @@ class Worker(QObject):
                 return
 
             self.log.emit(f"Étape 4/4 : montage de {len(clips)} clip(s)")
+            used_assets = {"memes": set(), "sfx": set()}
             for i, clip in enumerate(clips):
                 self._check()
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
@@ -258,6 +259,7 @@ class Worker(QObject):
                 self.log.emit(f"[{i + 1}/{len(clips)}] Préparation du plan de montage : {clip_id} — {title}")
                 plan = pipeline.run_agent_2(
                     clip, words, pipeline.get_available_assets(),
+                    used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
                 )
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
@@ -265,7 +267,13 @@ class Worker(QObject):
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
                 out = pipeline.OUTPUT_DIR / f"{self.video.stem}_{clip_id}_{safe}.mp4"
                 self.log.emit(f"[{i + 1}/{len(clips)}] Rendu vidéo FFmpeg en cours…")
-                pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out)
+                camera = {key: cfg[key] for key in ("cam_w", "cam_h", "cam_x", "cam_y")}
+                pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, camera)
+                for overlay in plan.get("overlays", []):
+                    if overlay.get("meme_file"):
+                        used_assets["memes"].add(overlay["meme_file"])
+                    if overlay.get("sfx_file"):
+                        used_assets["sfx"].add(overlay["sfx_file"])
                 self.clip_done.emit(str(out))
                 self.progress.emit(40 + int(60 * (i + 1) / len(clips)))
             self.finished.emit(True, "Terminé !")

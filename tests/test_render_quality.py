@@ -1,0 +1,112 @@
+import shutil
+import subprocess
+
+import av
+import numpy as np
+import pytest
+
+import main as pipeline
+
+
+def _frame_at(path, seconds):
+    with av.open(str(path)) as container:
+        for frame in container.decode(video=0):
+            if frame.time >= seconds:
+                return frame.to_ndarray(format="rgb24")
+    raise AssertionError(f"No frame at {seconds}s")
+
+
+@pytest.mark.parametrize("kind", ["png", "mp4", "gif"])
+def test_real_render_keeps_memes_visible_and_syncs_cuts(tmp_path, monkeypatch, kind):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "source.mp4"
+    memes = tmp_path / "memes"
+    memes.mkdir()
+    sfx = tmp_path / "sfx"
+    sfx.mkdir()
+    meme = memes / f"meme.{kind}"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        "color=blue:s=320x240:r=10,drawbox=x=160:y=0:w=160:h=240:color=yellow:t=fill",
+        "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3",
+        "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if kind == "png":
+        args = ["-frames:v", "1"]
+        source = "color=red:s=160x120:r=10"
+    else:
+        args = ["-t", "1"]
+        if kind == "mp4":
+            args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        source = "color=red:s=160x120:r=10,drawbox=color=green:t=fill:enable='gte(t,0.5)'"
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", source, *args, str(meme)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=880",
+                    "-t", "0.5", str(sfx / "effect.wav")],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MEMES_DIR", memes)
+    monkeypatch.setattr(pipeline, "SFX_DIR", sfx)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "result.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "clip", "start_time": 0, "end_time": 3},
+        {"cuts_to_keep": [{"start": 0, "end": 1.25}, {"start": 2, "end": 3}],
+         "overlays": [{"time": 2.2, "duration": 0.8, "position": "center",
+                       "meme_file": meme.name, "sfx_file": "effect.wav"}]},
+        [{"word": "apres", "start": 2.2, "end": 2.5}],
+        output, {"cam_x": 960, "cam_y": 0, "cam_w": 960, "cam_h": 1080},
+    )
+    assert pipeline.get_video_duration(output) == pytest.approx(2.25, abs=0.15)
+    subs = (tmp_path / "clip" / "subs.ass").read_text(encoding="utf-8")
+    assert "0:00:01.45" in subs and "apres" in subs
+    before = _frame_at(output, 0.8)[960, 540]
+    during = _frame_at(output, 1.7)[960, 540]
+    later = _frame_at(output, 2.0)[960, 540]
+    camera = _frame_at(output, 0.8)[300, 540]
+    assert camera[0] > 180 and camera[1] > 180 and camera[2] < 80
+    assert during[0] > 180 and during[0] > before[0] + 80
+    def audio_rms(path):
+        samples = subprocess.run(
+            [ffmpeg, "-v", "error", "-i", str(path), "-t", "0.5", "-ac", "1",
+             "-f", "f32le", "-"], check=True, stdout=subprocess.PIPE,
+        ).stdout
+        return np.sqrt(np.mean(np.frombuffer(samples, dtype="<f4") ** 2))
+    assert audio_rms(output) / audio_rms(video) > 0.8
+    if kind == "png":
+        assert later[0] > 180
+    else:
+        assert later[1] > later[0] + 40
+
+
+def test_subtitles_map_only_words_in_kept_segments(tmp_path):
+    cuts = [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
+    assert pipeline._map_interval_to_cuts(0.5, 3.5, cuts) == [(0.5, 1.0), (1.0, 1.5)]
+    assert pipeline._map_interval_to_cuts(1.5, 2.5, cuts) == []
+    path = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles([{"word": "fin", "start": 1.9, "end": 2.0}], 0, 2, path)
+    assert "0:00:02.00" in path.read_text(encoding="utf-8")
+
+
+def test_real_transition_fades_at_cut_without_shortening(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    parts = []
+    for color in ("blue", "red"):
+        part = tmp_path / f"{color}.mp4"
+        subprocess.run([
+            ffmpeg, "-y", "-f", "lavfi", "-i", f"color={color}:s=160x120:r=10",
+            "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1",
+            "-c:v", "libx264", "-c:a", "aac", str(part),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        parts.append(part)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    output = tmp_path / "transition.mp4"
+    pipeline._merge_with_crossfades(parts, output, [{"at_cut": 0, "duration": 0.4}], 2)
+    assert pipeline.get_video_duration(output) == pytest.approx(2, abs=0.15)
+    assert _frame_at(output, 0.9)[60, 80, 2] < _frame_at(output, 0.2)[60, 80, 2] / 2
+    assert _frame_at(output, 1.0)[60, 80, 0] < _frame_at(output, 1.6)[60, 80, 0] / 2
