@@ -149,5 +149,5 @@ Write-Host "  1. Test: dist\OnaVideoMaker\OnaVideoMaker.exe" -ForegroundColor Gr
 Write-Host "  2. Distribute: dist\OnaVideoMaker-Windows.zip" -ForegroundColor Gray
 Write-Host "  3. Release: Push to GitHub" -ForegroundColor Gray
 Write-Host ""
-Write-Host "Press any key to continue..."
-$null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+Write-Host "Press ENTER to close this window..."
+$null = Read-Host
