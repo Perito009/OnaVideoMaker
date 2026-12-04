@@ -695,6 +695,8 @@ def fetch_meme_from_web(query: str) -> str | None:
 
 def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
                 llm_client: OpenAI | None = None, model_name: str | None = None) -> dict:
+    import random
+
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
@@ -709,7 +711,7 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         if w["end"] >= start_t and w["start"] <= end_t
     ]
 
-    # Filtre les assets dj utiliss pour forcer la diversification
+    # Filtre les assets dej utilises pour forcer la diversification
     available_assets = dict(assets)
     if used_assets:
         available_assets["available_memes"] = [m for m in assets.get("available_memes", [])
@@ -717,10 +719,19 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         available_assets["available_sfx"] = [s for s in assets.get("available_sfx", [])
                                             if s not in used_assets.get("sfx", [])]
 
+        # Si aucun asset inutilise n'est disponible, utiliser tous (cycle)
+        if not available_assets["available_memes"]:
+            available_assets["available_memes"] = assets.get("available_memes", [])
+        if not available_assets["available_sfx"]:
+            available_assets["available_sfx"] = assets.get("available_sfx", [])
+
         if available_assets["available_memes"]:
-            print(f"[Diversification] Mmes restants  utiliser: {available_assets['available_memes']}")
+            print(f"[Diversification] Memes disponibles: {available_assets['available_memes']}")
         if available_assets["available_sfx"]:
-            print(f"[Diversification] SFX restants  utiliser: {available_assets['available_sfx']}")
+            print(f"[Diversification] SFX disponibles: {available_assets['available_sfx']}")
+
+    # Generer le plan avec une graine aleatoire pour plus de variete
+    random.seed()  # Reinitialiser seed
 
     user_content = json.dumps(
         {
@@ -729,13 +740,14 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             "viral_score": clip_info.get("viral_score", 7.0),
             "words": relative_words,
             "assets": available_assets,
+            "IMPORTANT": "PRIORITE: Choisir des MEMES et SFX DIFFERENTS de ceux deja utilises. Chaque clip doit avoir ses propres assets pour plus de variete et d'interet.",
         },
         ensure_ascii=False,
     )
 
     response = (llm_client if llm_client is not None else client).chat.completions.create(
         model=model_name if model_name is not None else MODEL_NAME,
-        temperature=0.3,
+        temperature=0.7,  # Augmente temperature pour plus de variete
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": AGENT_2_SYSTEM_PROMPT},
@@ -747,6 +759,29 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     plan.setdefault("zoom_events", [])
     plan.setdefault("crossfades", [])
     plan.setdefault("overlays", [])
+
+    # POST-PROCESSING: Forcer la diversite si l'IA a reuse les memes
+    for overlay in plan.get("overlays", []):
+        meme = overlay.get("meme_file", "").strip()
+        sfx = overlay.get("sfx_file", "").strip()
+
+        # Si meme a deja ete utilise, choisir un autre
+        if meme and used_assets and meme in used_assets.get("memes", set()):
+            alternatives = available_assets.get("available_memes", assets.get("available_memes", []))
+            if alternatives:
+                chosen = random.choice(alternatives)
+                print(f"[Diversification] Remplacement {meme} -> {chosen}")
+                overlay["meme_file"] = chosen
+                overlay["search_meme_query"] = ""
+
+        # Si SFX a deja ete utilise, choisir un autre
+        if sfx and used_assets and sfx in used_assets.get("sfx", set()):
+            alternatives = available_assets.get("available_sfx", assets.get("available_sfx", []))
+            if alternatives:
+                chosen = random.choice(alternatives)
+                print(f"[Diversification] Remplacement SFX {sfx} -> {chosen}")
+                overlay["sfx_file"] = chosen
+
     return plan
 
 
