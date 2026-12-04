@@ -582,6 +582,60 @@ def get_available_assets() -> dict[str, list[str]]:
     return {"available_memes": memes, "available_sfx": sfx}
 
 
+def extract_meme_frame(meme_path: Path, time_offset: float = 0.5) -> Path | None:
+    """Extrait une frame d'une vidéo mème MP4 → PNG pour overlay.
+
+    v1.1.1 Fix: Handle MP4 memes properly by extracting frames instead of using as direct input
+    """
+    if not meme_path.exists() or not meme_path.suffix.lower() in (".mp4", ".webm", ".mov"):
+        return meme_path if meme_path.suffix.lower() in (".png", ".jpg") else None
+
+    # Extraire frame au time_offset (par défaut middle du clip)
+    frame_path = WORK_DIR / f"meme_frame_{meme_path.stem}_{int(time_offset*100)}.png"
+
+    if frame_path.exists():
+        return frame_path  # Cache hit
+
+    try:
+        cmd = [
+            FFMPEG, "-y",
+            "-i", str(meme_path),
+            "-vf", f"select=eq(t\\,{time_offset}),scale=iw:ih:force_original_aspect_ratio=decrease,format=rgba",
+            "-frames:v", "1",
+            str(frame_path),
+        ]
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            creationflags=_NO_WINDOW, timeout=5)
+
+        if proc.returncode == 0 and frame_path.exists() and frame_path.stat().st_size > 100:
+            print(f"[Meme] OK Frame extrait: {meme_path.name} → {frame_path.name}")
+            return frame_path
+        else:
+            print(f"[Meme] WARN Extraction echoutee: {meme_path.name}")
+            return None
+    except Exception as e:
+        print(f"[Meme] ERR Erreur extraction: {e}")
+        return None
+
+
+def is_frame_black(frame_path: Path, threshold: int = 50) -> bool:
+    """Vérifie si une frame est trop sombre (indicateur d'erreur d'extraction)."""
+    try:
+        import numpy as np
+        with av.open(str(frame_path)) as container:
+            if container.streams.video:
+                frame = container.streams.video[0].codec_context.decode(
+                    next(iter(container.demux(container.streams.video[0])))
+                )
+                # Moyenne des pixels RGB
+                frame_array = frame.to_ndarray(format="rgb24")
+                avg_brightness = frame_array.mean()
+                return avg_brightness < threshold
+    except:
+        pass
+    return False
+
+
 def fetch_meme_from_web(query: str) -> str | None:
     """Télécharge un mème MP4 depuis Giphy et le sauvegarde dans assets/memes/."""
     clean_query = query.strip()
@@ -927,7 +981,7 @@ def render_clip_with_ffmpeg(
     build_ass_subtitles(words_data, base_start, float(clip_info["end_time"]), ass_path)
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
-    # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX)
+    # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX) - v1.1.1 Fix MP4 memes
     inputs = ["-i", str(merged_raw)]
     input_idx = 1
 
@@ -947,9 +1001,23 @@ def render_clip_with_ffmpeg(
 
         meme_idx = None
         if meme_path and meme_path.exists() and meme_path.is_file():
-            inputs.extend(["-i", str(meme_path)])
-            meme_idx = input_idx
-            input_idx += 1
+            # v1.1.1 Fix: Extract frame from MP4 instead of using as direct input
+            if meme_path.suffix.lower() == ".mp4":
+                meme_time = max(0.5, float(ov.get("time", 0.0)))  # Extract frame at meme start time
+                frame_path = extract_meme_frame(meme_path, min(meme_time, 1.0))
+
+                if frame_path and not is_frame_black(frame_path):
+                    inputs.extend(["-i", str(frame_path)])
+                    meme_idx = input_idx
+                    input_idx += 1
+                    print(f"[Overlay] OK Meme: {meme_path.name} → Frame extrait")
+                else:
+                    print(f"[Overlay] WARN Meme noir detecte, ignore: {meme_path.name}")
+            else:
+                # PNG/JPG utilisé directement
+                inputs.extend(["-i", str(meme_path)])
+                meme_idx = input_idx
+                input_idx += 1
 
         sfx_idx = None
         if sfx_path and sfx_path.exists() and sfx_path.is_file():
