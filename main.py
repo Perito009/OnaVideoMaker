@@ -349,9 +349,8 @@ def transcribe_video(
                 cpu_threads=cpu_threads or (os.cpu_count() or 1),
             )
         except Exception as exc:
-            # Essayer de télécharger le modèle si manquant
             print(f"[Whisper] Erreur: {exc}")
-            print(f"[Whisper] Tentative: nettoyage du cache HuggingFace et téléchargement...")
+            print(f"[Whisper] Nettoyage du cache HuggingFace et téléchargement...")
             try:
                 # Déterminer le chemin du cache HuggingFace
                 hf_cache = os.getenv("HF_HOME")
@@ -361,16 +360,30 @@ def transcribe_video(
                     hf_cache = str(Path.home() / ".cache" / "huggingface")
 
                 cache_path = Path(hf_cache) if hf_cache.endswith("hub") else Path(hf_cache) / "hub"
-                print(f"[Whisper] Chemin cache HF: {cache_path}")
+                print(f"[Whisper] Chemin cache: {cache_path}")
 
-                # Nettoyer les dossiers du modèle
+                # Nettoyer COMPLÈTEMENT les dossiers du modèle (y compris snapshots)
                 if cache_path.exists():
-                    model_dirs = list(cache_path.glob(f"models--Systran--faster-whisper-{model_size}*"))
-                    for d in model_dirs:
-                        shutil.rmtree(d, ignore_errors=True)
-                        print(f"[Whisper] Cache supprimé: {d.name}")
+                    model_patterns = [
+                        f"models--Systran--faster-whisper-{model_size}*",
+                        f"**/*faster-whisper-{model_size}*",
+                    ]
+                    cleaned = False
+                    for pattern in model_patterns:
+                        for d in cache_path.glob(pattern):
+                            try:
+                                shutil.rmtree(d, ignore_errors=True)
+                                print(f"[Whisper] ✓ Supprimé: {d.name}")
+                                cleaned = True
+                            except Exception as e:
+                                print(f"[Whisper] ⚠ Impossible de supprimer {d.name}: {e}")
 
-                # Retenter le téléchargement
+                    if cleaned:
+                        # Attendre que le système libère les fichiers
+                        time.sleep(1)
+
+                # Télécharger le modèle proprement
+                print(f"[Whisper] Téléchargement du modèle {model_size}...")
                 model = WhisperModel(
                     model_size,
                     device="cpu",
@@ -382,12 +395,15 @@ def transcribe_video(
                 raise RuntimeError(
                     f"[Whisper] Impossible de charger le modèle {model_size}:\n"
                     f"  {exc2}\n"
-                    f"  Solutions:\n"
-                    f"  1. Vérifiez votre connexion Internet (au moins 2 GB requis)\n"
-                    f"  2. Redémarrez l'application\n"
-                    f"  3. Utilisez un modèle plus petit: 'small' au lieu de 'medium'\n"
-                    f"  4. Libérez de l'espace disque (~3 GB pendant le téléchargement)\n"
-                    f"  5. Videz le cache manuellement: {cache_path / f'models--Systran--faster-whisper-{model_size}*'}"
+                    f"\n"
+                    f"  SOLUTIONS À ESSAYER:\n"
+                    f"  1. Redémarrez l'application\n"
+                    f"  2. Vérifiez votre connexion Internet (minimum 2 GB pour medium)\n"
+                    f"  3. Essayez le modèle 'small' à la place (plus léger)\n"
+                    f"  4. Libérez au moins 3 GB d'espace disque libre\n"
+                    f"  5. Nettoyez manuellement le cache en PowerShell:\n"
+                    f"     Remove-Item -Path '{cache_path}\\models--Systran--faster-whisper-*' -Recurse -Force\n"
+                    f"  6. Ou réinstallez l'application depuis zéro"
                 )
 
     print(f"[Whisper] 📝 Transcription en cours... (ne ferme pas l'application)")

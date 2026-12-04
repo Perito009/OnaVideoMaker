@@ -1,4 +1,4 @@
-﻿# OnaVideoMaker Build Script v1.0.5
+﻿# OnaVideoMaker Build Script v1.0.7
 # Complete build with FFmpeg, ZIP, Installer, and automatic cleanup
 # Usage: .\build.ps1
 
@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "Building OnaVideoMaker v1.0.5" -ForegroundColor Cyan
+Write-Host "Building OnaVideoMaker v1.0.7" -ForegroundColor Cyan
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
 
