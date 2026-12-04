@@ -89,6 +89,14 @@ else:
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
+# Profils d'export intelligents (v1.1.0 - Optimisation CRF)
+export_profile = os.getenv("EXPORT_PROFILE", "balanced")  # maximum, balanced, fast
+CRF_PROFILES = {
+    "maximum": {"crf": 16, "preset": "slow", "audio": "256k", "desc": "Archivage/YouTube (max qualité)"},
+    "balanced": {"crf": 20, "preset": "medium", "audio": "192k", "desc": "TikTok optimal (défaut)"},
+    "fast": {"crf": 24, "preset": "faster", "audio": "128k", "desc": "Web/Mobile (compression max)"},
+}
+
 # Coordonnées de recadrage sur ta source 1920x1080 : "largeur:hauteur:x:y"
 FACECAM_CROP = "iw*0.17188:ih*0.25926:iw*0.6875:ih*0.74074"
 GAMEPLAY_CROP = "iw:ih:0:0"
@@ -700,15 +708,18 @@ def format_ass_time(seconds: float) -> str:
 
 
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path) -> None:
-    """Génère un fichier .ass simple et lisible pour format vertical 1080x1920."""
+    """Génère un fichier .ass optimisé pour format vertical TikTok (1080x1920) - v1.1.0"""
     header = """[Script Info]
+Title: OnaVideoMaker Clip
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,120,1
+Style: Default,Arial,56,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,2,2,10,10,10,1
+Style: Accent,Arial,60,&H0000FFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,110,110,0,0,1,4,3,2,10,10,10,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -724,8 +735,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ]
 
     events = []
-    # Grouper intelligemment: 2-4 mots par ligne (pas 3 fixes)
+    # Grouper intelligemment: 2-4 mots par ligne avec alternance de styles
     i = 0
+    event_count = 0
     while i < len(relevant):
         # Grouper entre 2-4 mots
         group_size = min(3, len(relevant) - i)  # Default 3, ajuster si besoin
@@ -741,7 +753,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         s_t = format_ass_time(group[0]["start"])
         e_t = format_ass_time(max(group[-1]["end"], group[0]["start"] + 0.4))
         text = " ".join(g["word"] for g in group).replace("\n", " ")
-        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{text}")
+
+        # Alterner styles tous les 5 mots pour effet visuel (v1.1.0)
+        style = "Accent" if (event_count % 5) == 0 else "Default"
+        events.append(f"Dialogue: 0,{s_t},{e_t},{style},,0,0,0,,{text}")
+        event_count += 1
         i += group_size
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -1027,21 +1043,32 @@ def render_clip_with_ffmpeg(
 
     filter_parts.append(f"[{current_v}]subtitles='{ass_escaped}'[vout]")
 
-    # 5. Construire le mixage audio (Voix originale + SFX décalés)
+    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.0 Audio normalization
     audio_maps = []
-    sfx_streams = ["[0:a]"]
+    sfx_streams = ["[0:a]anorm=m=s"]  # Normaliser audio original
     for idx, ov in enumerate(valid_overlays):
         if ov["sfx_idx"] is not None:
             delay_ms = int(ov["time"] * 1000)
+            s_normalized = f"sfx_norm_{idx}"
             s_delayed = f"sfx_d_{idx}"
+
+            # Étape 1: Normaliser SFX
             filter_parts.append(
-                f"[{ov['sfx_idx']}:a]volume=0.8,adelay={delay_ms}|{delay_ms}[{s_delayed}]"
+                f"[{ov['sfx_idx']}:a]anorm=m=s[{s_normalized}]"
+            )
+
+            # Étape 2: Appliquer volume + délai
+            filter_parts.append(
+                f"[{s_normalized}]volume=0.6,adelay={delay_ms}|{delay_ms}[{s_delayed}]"
             )
             sfx_streams.append(f"[{s_delayed}]")
 
     if len(sfx_streams) > 1:
+        # Mélanger AVEC compresseur + limiter pour éviter distortion
         filter_parts.append(
-            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:dropout_transition=2:normalize=0[aout]"
+            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first,"
+            f"acompressor=threshold=0.1:ratio=4:attack=5:release=50,"
+            f"alimiter=limit=0.9999999:attack=5:release=50[aout]"
         )
         audio_maps = ["-map", "[aout]"]
     else:
@@ -1050,14 +1077,21 @@ def render_clip_with_ffmpeg(
     with tempfile.NamedTemporaryFile(suffix=".mp4", dir=output_path.parent, delete=False) as temp_file:
         temp_path = Path(temp_file.name)
     try:
+        # v1.1.0 - CRF Profile Selection with intelligent preset
+        profile = CRF_PROFILES.get(export_profile, CRF_PROFILES["balanced"])
+        print(f"[Render] Export profile: {export_profile} - {profile['desc']}")
+
         cmd_final = [
             "ffmpeg", "-y",
             *inputs,
             "-filter_complex", ";".join(filter_parts),
             "-map", "[vout]",
             *audio_maps,
-            "-c:v", "libx264", "-preset", "medium", "-crf", "16",  # CRF 16 : qualité élevée (au lieu de 20)
-            "-c:a", "aac", "-b:a", "256k",  # Bitrate audio 256k (au lieu de 192k)
+            "-c:v", "libx264",
+            "-preset", profile["preset"],
+            "-crf", str(profile["crf"]),
+            "-c:a", "aac",
+            "-b:a", profile["audio"],
             str(temp_path),
         ]
         run_ffmpeg(cmd_final)
