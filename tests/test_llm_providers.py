@@ -22,9 +22,15 @@ def test_release_version_is_consistent_across_app_installer_and_build():
     root = Path(__file__).parent.parent
     installer = (root / "installer.iss").read_text(encoding="utf-8-sig")
     build = (root / "build.ps1").read_text(encoding="utf-8-sig")
+    version_info = (root / "version_info.txt").read_text(encoding="utf-8-sig")
     version = re.search(r"^AppVersion=(.+)$", installer, re.MULTILINE)
     assert version is not None and version.group(1).strip() == desktop_app.APP_VERSION
     assert f"Building OnaVideoMaker v{desktop_app.APP_VERSION}" in build
+    for field in ("FileVersion", "ProductVersion"):
+        assert f"StringStruct('{field}', '{desktop_app.APP_VERSION}')" in version_info
+    version_tuple = tuple(map(int, desktop_app.APP_VERSION.split("."))) + (0,)
+    for field in ("filevers", "prodvers"):
+        assert re.search(rf"\b{field}=\s*{re.escape(str(version_tuple))}", version_info)
     assert desktop_app._is_newer_version(desktop_app.APP_VERSION, "1.0.7")
     assert not desktop_app._is_newer_version("v1.0.7", desktop_app.APP_VERSION)
 
@@ -369,6 +375,85 @@ def test_subtitles_glue_elisions_back_to_the_previous_word(tmp_path):
     assert "l'histoire" in text and "j'ai" in text and " 'histoire" not in text and " 'ai" not in text
 
 
+def _ffmpeg_path():
+    candidate = shutil.which("ffmpeg") or pipeline.FFMPEG
+    return candidate if candidate and (shutil.which(candidate) or Path(candidate).exists()) else None
+
+
+def test_render_normalizes_voice_to_platform_loudness(tmp_path, monkeypatch):
+    ffmpeg = _ffmpeg_path()
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    video = tmp_path / "quiet.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5",
+        "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=44100", "-af", "volume=-30dB", "-t", "8",
+        "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    output = tmp_path / "out.mp4"
+    pipeline.render_clip_with_ffmpeg(video, {"clip_id": "c", "start_time": 0, "end_time": 8},
+                                     {"cuts_to_keep": [{"start": 0, "end": 8}]}, [], output)
+    report = subprocess.run([ffmpeg, "-hide_banner", "-i", str(output), "-af", "ebur128=peak=true", "-f", "null", "-"],
+                            capture_output=True, text=True).stderr
+    summary = report[report.rindex("Summary:"):]
+    loudness = float(re.search(r"I:\s+(-?\d+\.\d+) LUFS", summary).group(1))
+    true_peak = float(re.search(r"Peak:\s+(-?\d+\.\d+) dBFS", summary).group(1))
+    assert -16.5 <= loudness <= -12.5
+    assert true_peak <= -0.5
+
+
+def test_camera_preview_draws_the_zone_on_a_real_video_frame(qt_app, tmp_path):
+    dialog = desktop_app.CameraPreviewDialog(None, None)
+    dialog.update_preview(330, 280, 1320, 800)
+    assert dialog.canvas.pixmap().width() == 640 and dialog.frame is None
+
+    ffmpeg = _ffmpeg_path()
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    video = tmp_path / "v.mp4"
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=5", "-t", "2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    with_video = desktop_app.CameraPreviewDialog(None, video)
+    with_video.update_preview(330, 280, 1320, 800)
+    assert with_video.frame is not None and not with_video.canvas.pixmap().isNull()
+
+
+def test_gameplay_crop_defaults_to_full_frame_and_is_clamped():
+    crop = desktop_app.Worker._gameplay_crop
+    assert crop({}) == "iw:ih:0:0"
+    assert crop({"game_custom": True, "game_w": 960, "game_h": 540, "game_x": 480, "game_y": 270}) == \
+        "iw*0.50000:ih*0.50000:iw*0.25000:ih*0.25000"
+    w, h, x, y = (eval(part.replace("iw*", "").replace("ih*", "")) for part in
+                  crop({"game_custom": True, "game_w": 1920, "game_h": 1080, "game_x": 1900, "game_y": 1070}).split(":"))
+    assert x + w <= 1.0001 and y + h <= 1.0001 and w > 0 and h > 0
+
+
+def test_video_height_and_unreadable_files(tmp_path):
+    ffmpeg = _ffmpeg_path()
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"not a video")
+    assert pipeline.get_video_height(bad) == 1080
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    video = tmp_path / "v.mp4"
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=5", "-t", "1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert pipeline.get_video_height(video) == 360
+
+
+def test_game_zone_fields_follow_the_custom_checkbox(window):
+    assert not window.game_custom.isChecked()
+    assert all(not sb.isEnabled() for sb in window.game.values())
+    window.game_custom.setChecked(True)
+    assert all(sb.isEnabled() for sb in window.game.values())
+    cam, game = window._preview_regions()
+    assert game == (1920, 1080, 0, 0) and len(cam) == 4
+
+
 def test_progress_and_results_are_shown_in_the_window(window, tmp_path):
     window._update_progress(42)
     assert window.bar.value() == 42
@@ -646,11 +731,29 @@ def test_detect_facecam_finds_the_face_corner(tmp_path, monkeypatch, corner):
         "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video),
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "cv2", None)  # chemin de repli : couleur de peau
     cam = pipeline.detect_facecam(video, interval=1)
     assert cam is not None
     face_x, face_y = (x + 55) * 3, (y + 50) * 3
     assert cam["cam_x"] <= face_x <= cam["cam_x"] + cam["cam_w"]
     assert cam["cam_y"] <= face_y <= cam["cam_y"] + cam["cam_h"]
+
+
+def test_stable_face_is_the_webcam_not_the_moving_game_faces():
+    webcam = (575.0, 68.0, 23.0, 30.0, 0.9)
+    detections = [[webcam, (100.0 + 40 * i, 150.0, 30.0, 30.0, 0.95)] for i in range(10)]
+    assert pipeline.pick_stable_face(detections, 10, 640, 360) == (575.0, 68.0, 23.0, 30.0)
+    moving_only = [[(30.0 * i, 20.0 * i, 30.0, 30.0, 0.9)] for i in range(10)]
+    assert pipeline.pick_stable_face(moving_only, 10, 640, 360) is None
+    assert pipeline.pick_stable_face([[webcam], [webcam]] + [[]] * 20, 22, 640, 360) is None
+
+
+@pytest.mark.parametrize("face", [(575, 68, 23, 30), (0, 0, 40, 40), (600, 330, 40, 30), (200, 100, 400, 250)])
+def test_camera_rect_stays_inside_the_frame_with_the_webcam_ratio(face):
+    cam = pipeline._camera_rect_around_face(face, 640, 360)
+    assert cam["cam_x"] >= 0 and cam["cam_y"] >= 0
+    assert cam["cam_x"] + cam["cam_w"] <= 1920 and cam["cam_y"] + cam["cam_h"] <= 1080
+    assert cam["cam_w"] / cam["cam_h"] == pytest.approx(1080 / 624, rel=0.03)
 
 
 def test_detect_facecam_returns_none_without_a_face(tmp_path, monkeypatch):

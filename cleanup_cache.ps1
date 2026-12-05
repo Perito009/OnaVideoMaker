@@ -1,14 +1,13 @@
-# OnaVideoMaker - Cache Cleanup Script v1.0
-# Nettoie complètement le cache Whisper/HuggingFace
+﻿# OnaVideoMaker - Cache Cleanup Script v1.2.0
 
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "OnaVideoMaker - Nettoyage Cache v1.0.7" -ForegroundColor Cyan
+Write-Host "OnaVideoMaker - Nettoyage Cache v1.2.0" -ForegroundColor Cyan
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
 
 $ErrorActionPreference = "Continue"
 
-# 1. Déterminer le chemin du cache HuggingFace
+# 1. Determiner le chemin du cache HuggingFace
 Write-Host "[1] Localisation du cache HuggingFace..." -ForegroundColor Yellow
 $hfHome = $env:HF_HOME
 if (-not $hfHome) {
@@ -20,9 +19,9 @@ if (-not $hfHome) {
 $cacheHubPath = if ($hfHome.EndsWith("hub")) { $hfHome } else { "$hfHome\hub" }
 Write-Host "   Cache path: $cacheHubPath" -ForegroundColor Gray
 
-# 2. Nettoyer les modèles Whisper
+# 2. Nettoyer les modeles Whisper
 Write-Host ""
-Write-Host "[2] Nettoyage des modèles Whisper..." -ForegroundColor Yellow
+Write-Host "[2] Nettoyage des modeles Whisper..." -ForegroundColor Yellow
 $patterns = @("models--Systran--faster-whisper-*")
 $cleaned = 0
 
@@ -33,24 +32,24 @@ foreach ($pattern in $patterns) {
                 Write-Host "   Suppression: $($_.Name)" -ForegroundColor Cyan
                 Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
                 $cleaned++
-                Write-Host "   ✓ Supprimé: $($_.Name)" -ForegroundColor Green
+                Write-Host "   [OK] Supprime: $($_.Name)" -ForegroundColor Green
             } catch {
-                Write-Host "   ✗ Erreur: $($_.Name) - $($_.Exception.Message)" -ForegroundColor Red
+                Write-Host "   [ERR] Erreur: $($_.Name) - $($_.Exception.Message)" -ForegroundColor Red
             }
         }
     }
 }
 
 if ($cleaned -eq 0) {
-    Write-Host "   ℹ️  Aucun dossier modèle trouvé" -ForegroundColor Gray
+    Write-Host "   [INFO] Aucun dossier modele trouve" -ForegroundColor Gray
 } else {
-    Write-Host "   ✓ Total: $cleaned dossier(s) supprimé(s)" -ForegroundColor Green
+    Write-Host "   [OK] Total: $cleaned dossier(s) supprime(s)" -ForegroundColor Green
 }
 
 # 3. Nettoyer les fichiers lock/temporaires
 Write-Host ""
 Write-Host "[3] Nettoyage des fichiers temporaires..." -ForegroundColor Yellow
-$tempPatterns = @(".lock", "*.incomplete", "*.tmp")
+$tempPatterns = @("*.lock", "*.incomplete", "*.tmp")
 $tempCleaned = 0
 
 foreach ($pattern in $tempPatterns) {
@@ -65,36 +64,36 @@ foreach ($pattern in $tempPatterns) {
 }
 
 if ($tempCleaned -gt 0) {
-    Write-Host "   ✓ Supprimé $tempCleaned fichier(s) temporaire(s)" -ForegroundColor Green
+    Write-Host "   [OK] Supprime $tempCleaned fichier(s) temporaire(s)" -ForegroundColor Green
 } else {
-    Write-Host "   ℹ️  Aucun fichier temporaire trouvé" -ForegroundColor Gray
+    Write-Host "   [INFO] Aucun fichier temporaire trouve" -ForegroundColor Gray
 }
 
-# 4. Vérifier l'espace disque libéré
+# 4. Resume du nettoyage
 Write-Host ""
-Write-Host "[4] Résumé du nettoyage" -ForegroundColor Yellow
+Write-Host "[4] Resume du nettoyage" -ForegroundColor Yellow
 if (Test-Path $cacheHubPath) {
-    $remainingSize = (Get-ChildItem $cacheHubPath -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB
+    $remainingSize = (Get-ChildItem $cacheHubPath -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB
     Write-Host "   Cache restant: $([math]::Round($remainingSize, 1)) MB" -ForegroundColor Gray
 } else {
     Write-Host "   Cache restant: 0 MB" -ForegroundColor Gray
 }
 
-# 5. Vérifier l'espace disque libre
+# 5. Verifier l'espace disque libre
 $diskInfo = Get-Volume -DriveLetter $env:SystemDrive[0]
 $freeGB = $diskInfo.SizeRemaining / 1GB
 Write-Host "   Espace libre: $([math]::Round($freeGB, 1)) GB" -ForegroundColor Gray
 
 Write-Host ""
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "✓ Nettoyage terminé!" -ForegroundColor Green
+Write-Host "[OK] Nettoyage termine!" -ForegroundColor Green
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "Prochaines étapes:" -ForegroundColor Cyan
+Write-Host "Prochaines etapes:" -ForegroundColor Cyan
 Write-Host "  1. Fermez OnaVideoMaker s'il est ouvert" -ForegroundColor Gray
-Write-Host "  2. Redémarrez OnaVideoMaker" -ForegroundColor Gray
-Write-Host "  3. Testez avec le modèle 'small' en premier" -ForegroundColor Gray
-Write-Host "  4. Les modèles seront téléchargés automatiquement" -ForegroundColor Gray
+Write-Host "  2. Redemarrez OnaVideoMaker" -ForegroundColor Gray
+Write-Host "  3. Testez avec le modele 'small' en premier" -ForegroundColor Gray
+Write-Host "  4. Les modeles seront telecharges automatiquement" -ForegroundColor Gray
 Write-Host ""
 Write-Host "Press ENTER to close..."
 $null = Read-Host

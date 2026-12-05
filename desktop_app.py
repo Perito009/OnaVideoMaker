@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
@@ -28,11 +28,12 @@ import main as pipeline  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
+LOG_FILE = SETTINGS_FILE.with_name("last_run.log")
 
 # Thème sombre « studio » : fond #0b1020, cartes #131a2e, accent indigo → violet
 STYLESHEET = """
@@ -253,58 +254,83 @@ class Cancelled(Exception):
     pass
 
 
+def _grab_preview_frame(video_path: Path | None, width: int = 640, height: int = 360) -> QPixmap | None:
+    """Image de la vidéo (à ~10 %) pour placer la webcam sur le vrai contenu ; None si illisible."""
+    if not video_path or not video_path.is_file():
+        return None
+    try:
+        import av
+        from PySide6.QtGui import QImage
+        with av.open(str(video_path)) as container:
+            stream = container.streams.video[0]
+            if container.duration:
+                container.seek(int(container.duration * 0.1))
+            for frame in container.decode(stream):
+                rgb = frame.to_ndarray(format="rgb24")
+                rows, cols, _ = rgb.shape
+                image = QImage(rgb.data, cols, rows, 3 * cols, QImage.Format_RGB888).copy()
+                return QPixmap.fromImage(image).scaled(
+                    width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    except Exception:
+        return None
+    return None
+
+
 class CameraPreviewDialog(QDialog):
-    """Fenêtre de prévisualisation de la caméra avec représentation visuelle."""
-    
-    def __init__(self, parent=None):
+    """Aperçu de la zone webcam (cadre vert) posée sur une image de la vidéo."""
+
+    CANVAS_W, CANVAS_H = 640, 360
+
+    def __init__(self, parent=None, video_path: Path | None = None):
         super().__init__(parent)
+        self.video_path = video_path
+        self.frame = _grab_preview_frame(video_path, self.CANVAS_W, self.CANVAS_H)
         self.setWindowTitle("Prévisualisation de la position caméra")
-        self.setStyleSheet("""
-            QDialog { background: #0b1020; }
-            QLabel { color: #e8ecf7; }
-        """)
-        
+
         layout = QVBoxLayout(self)
-        layout.setSpacing(15)
-        
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+
         self.canvas = QLabel()
-        self.canvas.setMinimumSize(600, 450)
+        self.canvas.setFixedSize(self.CANVAS_W, self.CANVAS_H)
         self.canvas.setStyleSheet("background: #000; border: 1px solid #2a3556; border-radius: 10px;")
         self.canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.canvas)
-        
-        info_label = QLabel("Représentation de la position de votre caméra (en blanc) sur votre video 1920x1080")
-        info_label.setStyleSheet("color: #9ca3af; font-size: 11px;")
+        layout.addWidget(self.canvas, 0, Qt.AlignCenter)
+
+        hint = ("Cadre vert : webcam. Pointillés ambre : zone de jeu (si personnalisée). Base 1920×1080."
+                if self.frame else
+                "Sélectionne une vidéo pour voir les zones sur son image (base 1920×1080).")
+        info_label = QLabel(hint)
+        info_label.setObjectName("updateStatus")
+        info_label.setWordWrap(True)
         layout.addWidget(info_label)
-        
+
         ok_btn = QPushButton("Fermer")
         ok_btn.clicked.connect(self.accept)
         layout.addWidget(ok_btn)
-        
-        self.setGeometry(100, 100, 700, 550)
-    
-    def update_preview(self, cam_w: int, cam_h: int, cam_x: int, cam_y: int):
-        """Génère et affiche un aperçu de la caméra."""
-        from PySide6.QtGui import QPainter, QColor, QBrush, QPen
-        
-        pixmap = QPixmap(600, 450)
-        pixmap.fill(QColor("#000000"))
-        
-        scale_x = 600 / 1920
-        scale_y = 450 / 1080
-        
-        x = cam_x * scale_x
-        y = cam_y * scale_y
-        w = cam_w * scale_x
-        h = cam_h * scale_y
-        
+
+    def update_preview(self, cam_w: int, cam_h: int, cam_x: int, cam_y: int,
+                       game: tuple[int, int, int, int] | None = None):
+        """Dessine la zone webcam (vert) et la zone de jeu (ambre) sur l'image de la vidéo."""
+        from PySide6.QtGui import QColor, QPainter, QPen
+
+        pixmap = self.frame.copy() if self.frame else QPixmap(self.CANVAS_W, self.CANVAS_H)
+        if not self.frame:
+            pixmap.fill(QColor("#0e1426"))
+
+        scale_x, scale_y = self.CANVAS_W / 1920, self.CANVAS_H / 1080
         painter = QPainter(pixmap)
-        painter.fillRect(int(x), int(y), int(w), int(h), QBrush(QColor("#ffffff")))
-        pen = QPen(QColor("#00ff00"), 2)
-        painter.setPen(pen)
-        painter.drawRect(int(x), int(y), int(w), int(h))
+        if game:
+            gw, gh, gx, gy = game
+            painter.setPen(QPen(QColor("#fbbf24"), 2, Qt.DashLine))
+            painter.drawRect(int(gx * scale_x), int(gy * scale_y), int(gw * scale_x), int(gh * scale_y))
+        x, y = int(cam_x * scale_x), int(cam_y * scale_y)
+        w, h = int(cam_w * scale_x), int(cam_h * scale_y)
+        painter.fillRect(x, y, w, h, QColor(34, 211, 238, 70))
+        painter.setPen(QPen(QColor("#34d399"), 2))
+        painter.drawRect(x, y, w, h)
         painter.end()
-        
+
         self.canvas.setPixmap(pixmap)
 
 
@@ -341,6 +367,17 @@ class Worker(QObject):
         if self._cancel:
             raise Cancelled()
 
+    @staticmethod
+    def _gameplay_crop(cfg: dict) -> str:
+        """Zone de jeu relative à la résolution réelle ; tout l'écran si elle n'est pas personnalisée."""
+        if not cfg.get("game_custom"):
+            return "iw:ih:0:0"
+        x = min(max(int(cfg.get("game_x", 0)), 0), 1920 - 16)
+        y = min(max(int(cfg.get("game_y", 0)), 0), 1080 - 16)
+        w = min(max(int(cfg.get("game_w", 1920)), 16), 1920 - x)
+        h = min(max(int(cfg.get("game_h", 1080)), 16), 1080 - y)
+        return f"iw*{w / 1920:.5f}:ih*{h / 1080:.5f}:iw*{x / 1920:.5f}:ih*{y / 1080:.5f}"
+
     def run(self) -> None:
         old_stdout = sys.stdout
         sys.stdout = _LogStream(self.log.emit)
@@ -360,6 +397,7 @@ class Worker(QObject):
             # Les réglages sont exprimés sur une base 1920x1080 ; on les rend indépendants de la résolution réelle.
             pipeline.FACECAM_CROP = (f"iw*{cfg['cam_w'] / 1920:.5f}:ih*{cfg['cam_h'] / 1080:.5f}:"
                                      f"iw*{cfg['cam_x'] / 1920:.5f}:ih*{cfg['cam_y'] / 1080:.5f}")
+            pipeline.GAMEPLAY_CROP = self._gameplay_crop(cfg)
 
             self.log.emit("Étape 1/4 : analyse du chat")
             peaks = pipeline.detect_chat_peaks(self.chat)
@@ -523,7 +561,7 @@ class MainWindow(QMainWindow):
         form = self._new_form(cam_box)
         self.auto_cam = QCheckBox("Détecter automatiquement la webcam")
         self.auto_cam.setToolTip("Repère le visage dans la vidéo au lancement. Décoche pour régler la zone à la main.")
-        self.auto_cam.setChecked(bool(self.settings.get("auto_cam", False)))
+        self.auto_cam.setChecked(bool(self.settings.get("auto_cam", True)))
         form.addRow("", self.auto_cam)
 
         self.cam = {}
@@ -543,7 +581,27 @@ class MainWindow(QMainWindow):
         btn_camera_preview = QPushButton("👁 Prévisualiser la caméra")
         btn_camera_preview.setToolTip("Affiche un aperçu de la position de votre caméra")
         btn_camera_preview.clicked.connect(self._show_camera_preview)
-        form.addRow(btn_camera_preview)
+
+        game_box = QGroupBox("Zone de jeu")
+        game_form = self._new_form(game_box)
+        self.game_custom = QCheckBox("Cadrer la zone de jeu à la main")
+        self.game_custom.setToolTip(
+            "Par défaut tout l'écran est utilisé. Active pour ignorer les bandeaux ou décors du stream.")
+        self.game_custom.setChecked(bool(self.settings.get("game_custom", False)))
+        game_form.addRow("", self.game_custom)
+        self.game = {}
+        for key, label, default, hi in (("game_w", "Jeu largeur", 1920, 1920), ("game_h", "Jeu hauteur", 1080, 1080),
+                                        ("game_x", "Jeu X", 0, 1920), ("game_y", "Jeu Y", 0, 1080)):
+            sb = QSpinBox()
+            sb.setRange(0, hi)
+            sb.setSingleStep(10)
+            sb.setValue(int(self.settings.get(key, default)))
+            sb.valueChanged.connect(self._on_camera_value_changed)
+            self.game[key] = sb
+            game_form.addRow(label, sb)
+        self.game_custom.toggled.connect(self._on_game_custom_toggled)
+        self._on_game_custom_toggled(self.game_custom.isChecked())
+        game_form.addRow(btn_camera_preview)
 
         btn_assets = QPushButton("Ouvrir le dossier des mèmes / SFX")
         btn_assets.clicked.connect(lambda: self._open(pipeline.MEMES_DIR.parent))
@@ -553,7 +611,7 @@ class MainWindow(QMainWindow):
         cfg_layout = QVBoxLayout(cfg_container)
         cfg_layout.setContentsMargins(0, 0, 12, 0)
         cfg_layout.setSpacing(16)
-        for box in (ai_box, stt_box, cam_box):
+        for box in (ai_box, stt_box, cam_box, game_box):
             cfg_layout.addWidget(box)
         cfg_layout.addWidget(btn_assets)
         cfg_layout.addStretch(1)
@@ -647,6 +705,7 @@ class MainWindow(QMainWindow):
         self.elapsed_timer.setInterval(1000)
         self.elapsed_timer.timeout.connect(self._update_elapsed)
         self._started_at = 0.0
+        self._log_reset = True
         for button in self.findChildren(QPushButton):
             button.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet(_build_stylesheet())
@@ -705,31 +764,37 @@ class MainWindow(QMainWindow):
         for sb in self.cam.values():
             sb.setEnabled(not checked)
 
+    def _on_game_custom_toggled(self, checked: bool) -> None:
+        for sb in self.game.values():
+            sb.setEnabled(checked)
+        self._on_camera_value_changed()
+
     def _apply_detected_cam(self, values: dict) -> None:
         for key, value in values.items():
             self.cam[key].setValue(value)
 
+    def _preview_regions(self) -> tuple[tuple, tuple | None]:
+        cam = tuple(self.cam[key].value() for key in ("cam_w", "cam_h", "cam_x", "cam_y"))
+        game = (tuple(self.game[key].value() for key in ("game_w", "game_h", "game_x", "game_y"))
+                if self.game_custom.isChecked() else None)
+        return cam, game
+
     def _on_camera_value_changed(self) -> None:
         """Met à jour l'aperçu de la caméra en temps réel."""
-        if self.camera_preview_dialog and self.camera_preview_dialog.isVisible():
-            self.camera_preview_dialog.update_preview(
-                self.cam["cam_w"].value(),
-                self.cam["cam_h"].value(),
-                self.cam["cam_x"].value(),
-                self.cam["cam_y"].value()
-            )
+        dialog = getattr(self, "camera_preview_dialog", None)
+        if dialog and dialog.isVisible():
+            cam, game = self._preview_regions()
+            dialog.update_preview(*cam, game=game)
 
     def _show_camera_preview(self) -> None:
         """Affiche la fenêtre de prévisualisation de la caméra."""
-        if not self.camera_preview_dialog:
-            self.camera_preview_dialog = CameraPreviewDialog(self)
-        
-        self.camera_preview_dialog.update_preview(
-            self.cam["cam_w"].value(),
-            self.cam["cam_h"].value(),
-            self.cam["cam_x"].value(),
-            self.cam["cam_y"].value()
-        )
+        text = self.video_edit.text().strip()
+        video = Path(text) if text else None
+        if not self.camera_preview_dialog or self.camera_preview_dialog.video_path != video:
+            self.camera_preview_dialog = CameraPreviewDialog(self, video)
+
+        cam, game = self._preview_regions()
+        self.camera_preview_dialog.update_preview(*cam, game=game)
         self.camera_preview_dialog.exec()
 
     def _check_for_updates(self) -> None:
@@ -826,7 +891,13 @@ class MainWindow(QMainWindow):
         except OSError:
             self.video_info.setText("Fichier vidéo introuvable.")
             return
-        self.video_info.setText(f"{video.name}  •  {size_mb:.1f} Mo")
+        info = f"{video.name}  •  {size_mb:.1f} Mo"
+        height = pipeline.get_video_height(video)
+        if height < 720:
+            info += f"  •  ⚠ source en {height}p : le rendu 1080×1920 sera un peu flou"
+        elif height != 1080:
+            info += f"  •  {height}p"
+        self.video_info.setText(info)
         guess = video.with_suffix(".json")
         if guess.is_file() and not self.chat_edit.text().strip():
             self.chat_edit.setText(str(guess))
@@ -896,7 +967,9 @@ class MainWindow(QMainWindow):
             "whisper_size": self.whisper.currentText(),
             "cpu_threads": self.cpu_threads.value(),
             "auto_cam": self.auto_cam.isChecked(),
+            "game_custom": self.game_custom.isChecked(),
             **{k: sb.value() for k, sb in self.cam.items()},
+            **{k: sb.value() for k, sb in self.game.items()},
         }
         keep = {k: v for k, v in cfg.items() if k not in ("llm_key", "giphy_key")}
         keep["remember"] = self.remember.isChecked()
@@ -906,6 +979,7 @@ class MainWindow(QMainWindow):
         save_settings(keep)
 
         self.logs.clear()
+        self._log_reset = True
         self.bar.setValue(0)
         self.progress_title.setText("Préparation du traitement…")
         self.time_label.setText("Durée écoulée : 00:00   •   Temps restant estimé : —")
@@ -918,13 +992,24 @@ class MainWindow(QMainWindow):
         self.worker = Worker(video, chat, cfg)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
-        self.worker.log.connect(self.logs.appendPlainText)
+        self.worker.log.connect(self._append_log)
         self.worker.cam_detected.connect(self._apply_detected_cam)
         self.worker.progress.connect(self._update_progress)
         self.worker.clip_done.connect(self._add_result)
         self.worker.low_potential.connect(self._show_low_potential_warning)
         self.worker.finished.connect(self._finished)
         self.thread.start()
+
+    def _append_log(self, text: str) -> None:
+        """Affiche la ligne dans l'interface et la conserve dans le journal de la dernière exécution."""
+        self.logs.appendPlainText(text)
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("w" if self._log_reset else "a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+            self._log_reset = False
+        except OSError:
+            pass
 
     def _show_low_potential_warning(self, message: str) -> None:
         try:
@@ -939,7 +1024,7 @@ class MainWindow(QMainWindow):
             self.logs.appendPlainText("Annulation demandée (après l'étape en cours)…")
 
     def _finished(self, ok: bool, msg: str) -> None:
-        self.logs.appendPlainText(msg)
+        self._append_log(msg)
         if ok:
             self.bar.setValue(100)
         self.start_btn.setEnabled(True)
@@ -949,10 +1034,22 @@ class MainWindow(QMainWindow):
             self.thread.wait()
         self.elapsed_timer.stop()
         self._update_elapsed()
-        if not ok and not msg.startswith("Traitement annulé"):
-            QMessageBox.critical(self, APP_NAME, msg)
+        if ok:
+            QApplication.alert(self)
+        elif not msg.startswith("Traitement annulé"):
+            QMessageBox.critical(self, APP_NAME, f"{msg}\n\nJournal complet : {LOG_FILE}")
 
     def closeEvent(self, event) -> None:
+        if self.thread and self.thread.isRunning():
+            choice = QMessageBox.question(
+                self, APP_NAME,
+                "Un montage est en cours. Quitter l'annulera : les clips non terminés seront perdus.\n"
+                "Quitter quand même ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                event.ignore()
+                return
         if self.worker:
             self.worker.cancel()
         if self.thread and self.thread.isRunning():
@@ -964,9 +1061,33 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+def _app_icon() -> QIcon:
+    """Icône de l'application : le logo « O » en dégradé indigo → fuchsia de l'en-tête."""
+    from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter
+
+    pixmap = QPixmap(256, 256)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    gradient = QLinearGradient(0, 0, 256, 256)
+    gradient.setColorAt(0, QColor("#6366f1"))
+    gradient.setColorAt(1, QColor("#d946ef"))
+    painter.setBrush(gradient)
+    painter.setPen(Qt.NoPen)
+    painter.drawRoundedRect(8, 8, 240, 240, 56, 56)
+    painter.setPen(QColor("#ffffff"))
+    font = QFont("Segoe UI", 130)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, "O")
+    painter.end()
+    return QIcon(pixmap)
+
+
 def main() -> None:
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setWindowIcon(_app_icon())
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

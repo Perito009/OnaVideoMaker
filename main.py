@@ -12,6 +12,10 @@ import requests
 from faster_whisper import WhisperModel
 
 try:
+    import cv2
+except ImportError:  # détection de visage indisponible : repli sur la détection par couleur de peau
+    cv2 = None
+try:
     from faster_whisper import BatchedInferencePipeline
 except ImportError:  # faster-whisper < 1.1
     BatchedInferencePipeline = None
@@ -95,7 +99,7 @@ else:
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
-# Profils d'export intelligents (v1.1.0 - Optimisation CRF)
+# Profils d'export intelligents (v1.2.0 - Optimisation CRF)
 export_profile = os.getenv("EXPORT_PROFILE", "balanced")  # maximum, balanced, fast
 CRF_PROFILES = {
     "maximum": {"crf": 16, "preset": "slow", "audio": "256k", "desc": "Archivage/YouTube (max qualité)"},
@@ -133,6 +137,15 @@ def get_video_duration(video_path: Path) -> float:
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError(f"Durée vidéo invalide pour {video_path.name}.")
     return duration
+
+
+def get_video_height(video_path: Path) -> int:
+    """Hauteur en pixels du flux vidéo (1080 si illisible, pour ne rien modifier au rendu)."""
+    try:
+        with av.open(str(video_path)) as container:
+            return container.streams.video[0].height or 1080
+    except (av.error.FFmpegError, IndexError):
+        return 1080
 
 
 def _validate_time_range(item: dict, start_key: str, end_key: str, duration: float, description: str) -> tuple[float, float]:
@@ -176,27 +189,111 @@ def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tu
     return mapped
 
 
-def detect_facecam(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
-    """Repère la webcam (visage) dans un coin de la vidéo.
+FACE_MODEL = RESOURCE_DIR / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
 
-    Retourne {"cam_w", "cam_h", "cam_x", "cam_y"} sur une base 1920x1080, ou None si rien de fiable n'est trouvé.
-    """
+
+def _sample_frames(video_path: Path, width: int, height: int, pix_fmt: str, samples: int, interval: int):
+    """Extrait `samples` images (une toutes les `interval` s) via FFmpeg ; None si la lecture échoue."""
     import numpy as np
 
-    width, height = 320, 180
     cmd = [FFMPEG, "-v", "error", "-i", str(video_path),
            "-vf", f"fps=1/{interval},scale={width}:{height}", "-frames:v", str(samples),
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+           "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
     if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and shutil.which("ffmpeg"):
         cmd[0] = shutil.which("ffmpeg")
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
-    frame_size = width * height * 3
+    channels = 3 if pix_fmt in ("rgb24", "bgr24") else 1
+    frame_size = width * height * channels
     count = len(proc.stdout) // frame_size
     if proc.returncode != 0 or count < 3:
         return None
-    frames = np.frombuffer(proc.stdout[:count * frame_size], np.uint8).reshape(count, height, width, 3).astype(np.float32)
+    shape = (count, height, width, 3) if channels == 3 else (count, height, width)
+    return np.frombuffer(proc.stdout[:count * frame_size], np.uint8).reshape(shape)
 
+
+def pick_stable_face(detections: list[list[tuple]], frame_count: int, width: int, height: int):
+    """Choisit le visage qui revient au même endroit sur le plus d'images (la webcam), sinon None.
+
+    `detections` : une liste de (x, y, w, h, score) par image. Un visage de jeu ou de décor change de place,
+    celui de la webcam reste fixe.
+    """
+    import numpy as np
+
+    tolerance = 0.06 * width
+    clusters = []  # chaque cluster : centre moyen + une détection par image
+    for frame_index, faces in enumerate(detections):
+        for x, y, w, h, score in faces:
+            center = (x + w / 2, y + h / 2)
+            for cluster in clusters:
+                if abs(cluster["center"][0] - center[0]) < tolerance and abs(cluster["center"][1] - center[1]) < tolerance:
+                    if frame_index not in cluster["frames"]:
+                        cluster["frames"][frame_index] = (x, y, w, h, score)
+                        points = [(fx + fw / 2, fy + fh / 2) for fx, fy, fw, fh, _ in cluster["frames"].values()]
+                        cluster["center"] = tuple(np.mean(points, axis=0))
+                    break
+            else:
+                clusters.append({"center": center, "frames": {frame_index: (x, y, w, h, score)}})
+    if not clusters:
+        return None
+    best = max(clusters, key=lambda c: (len(c["frames"]), sum(d[4] for d in c["frames"].values())))
+    if len(best["frames"]) < max(3, 0.25 * frame_count):
+        return None
+    boxes = np.array([d[:4] for d in best["frames"].values()], dtype=float)
+    x, y, w, h = np.median(boxes, axis=0)
+    return x, y, w, h
+
+
+def _camera_rect_around_face(face: tuple, width: int, height: int) -> dict:
+    """Cadre au format de la zone webcam du montage (1080x624) centré sur le visage, en base 1920x1080."""
+    x, y, w, h = face
+    cam_w = min(w * 4.0, width)
+    cam_h = cam_w * 624 / 1080
+    if cam_h > height:
+        cam_h = height
+        cam_w = cam_h * 1080 / 624
+    left = min(max(x + w / 2 - cam_w / 2, 0), width - cam_w)
+    top = min(max(y + h / 2 - cam_h / 2, 0), height - cam_h)
+    ratio_x, ratio_y = 1920 / width, 1080 / height
+    return {"cam_w": int(cam_w * ratio_x), "cam_h": int(cam_h * ratio_y),
+            "cam_x": int(left * ratio_x), "cam_y": int(top * ratio_y)}
+
+
+def detect_facecam(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
+    """Repère la webcam du streamer.
+
+    Utilise le détecteur de visages YuNet (OpenCV) quand il est disponible, sinon la couleur de peau.
+    Retourne {"cam_w", "cam_h", "cam_x", "cam_y"} sur une base 1920x1080, ou None si rien de fiable n'est trouvé.
+    """
+    if cv2 is not None and FACE_MODEL.exists():
+        return _detect_facecam_with_yunet(video_path, samples, interval)
+    return _detect_facecam_by_skin(video_path, samples, interval)
+
+
+def _detect_facecam_with_yunet(video_path: Path, samples: int, interval: int) -> dict | None:
+    width, height = 640, 360
+    frames = _sample_frames(video_path, width, height, "bgr24", samples, interval)
+    if frames is None:
+        return None
+    detector = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (width, height), 0.7, 0.3, 5000)
+    detections = []
+    for frame in frames:
+        _, faces = detector.detect(frame)
+        detections.append([] if faces is None else [tuple(float(v) for v in face[:4]) + (float(face[-1]),)
+                                                     for face in faces])
+    face = pick_stable_face(detections, len(frames), width, height)
+    return _camera_rect_around_face(face, width, height) if face else None
+
+
+def _detect_facecam_by_skin(video_path: Path, samples: int = 24, interval: int = 20) -> dict | None:
+    """Repère la webcam (visage) dans un coin de la vidéo grâce à la couleur de peau."""
+    import numpy as np
+
+    width, height = 320, 180
+    frames = _sample_frames(video_path, width, height, "rgb24", samples, interval)
+    if frames is None:
+        return None
+    frames = frames.astype(np.float32)
     # Peau en YCbCr, observée de façon persistante : un visage reste au même endroit, pas le décor du jeu
     r, g, b = frames[..., 0], frames[..., 1], frames[..., 2]
     cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
@@ -672,6 +769,18 @@ Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
 }"""
 
 
+TARGET_LUFS = -14
+TARGET_TRUE_PEAK = -1.5
+
+
+def _has_audio_stream(video_path: Path) -> bool:
+    try:
+        with av.open(str(video_path)) as container:
+            return bool(container.streams.audio)
+    except av.error.FFmpegError:
+        return True
+
+
 def get_available_assets() -> dict[str, list[str]]:
     memes = [f.name for f in MEMES_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
     sfx = [f.name for f in SFX_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
@@ -896,7 +1005,7 @@ def _join_subtitle_words(words: list[str]) -> str:
 
 
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path) -> None:
-    """Génère un fichier .ass optimisé pour format vertical TikTok (1080x1920) - v1.1.0"""
+    """Génère un fichier .ass optimisé pour format vertical TikTok (1080x1920) - v1.2.0"""
     header = """[Script Info]
 Title: OnaVideoMaker Clip
 ScriptType: v4.00+
@@ -952,7 +1061,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         text = _join_subtitle_words([g["word"] for g in group]).replace("\n", " ")
         text = text.replace("\\", "").replace("{", "").replace("}", "")
 
-        # Alterner styles tous les 5 mots pour effet visuel (v1.1.0)
+        # Alterner styles tous les 5 mots pour effet visuel (v1.2.0)
         style = "Accent" if (event_count % 5) == 0 else "Default"
         events.append(f"Dialogue: 0,{s_t},{e_t},{style},,0,0,0,,{text}")
         event_count += 1
@@ -1143,7 +1252,7 @@ def render_clip_with_ffmpeg(
     build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path)
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
-    # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX) - v1.1.1 Fix MP4 memes
+    # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX) - v1.2.0 Fix MP4 memes
     inputs = ["-i", str(merged_raw)]
     input_idx = 1
 
@@ -1234,13 +1343,16 @@ def render_clip_with_ffmpeg(
     else:
         facecam_crop_spec = FACECAM_CROP
     
+    # Source basse définition (< 720p) : agrandissement Lanczos + léger renforcement des contours
+    sharpen = "unsharp=5:5:0.6:5:5:0.0," if get_video_height(source_video) < 720 else ""
+
     filter_parts = [
         f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
-        f"scale=1080:624:force_original_aspect_ratio=increase,crop=1080:624{cam_zoom},"
-        f"{color_enhance}[cam]",
+        f"scale=1080:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:624{cam_zoom},"
+        f"{sharpen}{color_enhance}[cam]",
         f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
-        f"scale=1080:1296:force_original_aspect_ratio=increase,crop=1080:1296{game_zoom},"
-        f"{color_enhance}[game]",
+        f"scale=1080:1296:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1296{game_zoom},"
+        f"{sharpen}{color_enhance}[game]",
         "[cam][game]vstack=inputs=2[base_v]",
     ]
 
@@ -1268,13 +1380,9 @@ def render_clip_with_ffmpeg(
 
     filter_parts.append(f"[{current_v}]subtitles='{ass_escaped}'[vout]")
 
-    # 5. Construire le mixage audio (Voix originale + SFX décalés) - v1.1.1 Fix use standard filters
-    audio_maps = []
-
-    # Étape 1: Audio original avec normalisation basique (volume + normalisation loudness)
-    # Note: 'anorm' n'existe pas dans toutes les versions FFmpeg
-    # Utiliser 'loudnorm' (EBU R128) ou 'volume' selon dispo
-    sfx_streams = ["[0:a]"]
+    # 5. Construire le mixage audio (Voix originale + SFX décalés), puis normaliser le volume final
+    has_voice = _has_audio_stream(merged_raw)
+    sfx_streams = ["[0:a]"] if has_voice else []
 
     for idx, ov in enumerate(valid_overlays):
         if ov["sfx_idx"] is not None:
@@ -1282,31 +1390,33 @@ def render_clip_with_ffmpeg(
             s_normalized = f"sfx_norm_{idx}"
             s_delayed = f"sfx_d_{idx}"
 
-            # Étape 2: SFX normalisé (volume de base)
             filter_parts.append(
                 f"[{ov['sfx_idx']}:a]volume=1.0[{s_normalized}]"
             )
 
-            # Étape 3: Appliquer volume + délai avec output label
+            # Les SFX restent sous la voix (0.6) ; le niveau global est ajusté après le mixage
             filter_parts.append(
                 f"[{s_normalized}]volume=0.6,adelay={delay_ms}|{delay_ms}[{s_delayed}]"
             )
             sfx_streams.append(f"[{s_delayed}]")
 
-    if len(sfx_streams) > 1:
-        # Preserve the voice level while limiting peaks from overlapping effects.
+    if sfx_streams:
+        # Une seule entrée (voix seule) : pas de mixage, le filtre se branche directement sur le flux
+        mix = (f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:normalize=0,"
+               if len(sfx_streams) > 1 else sfx_streams[0])
+        # loudnorm (EBU R128) vise le niveau des plateformes ; il sort en 192 kHz, d'où aresample
         filter_parts.append(
-            f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:normalize=0,"
-            f"alimiter=limit=0.95:level=0[aout]"
+            f"{mix}loudnorm=I={TARGET_LUFS}:TP={TARGET_TRUE_PEAK}:LRA=11,"
+            f"aresample=48000,alimiter=limit=0.95:level=0[aout]"
         )
         audio_maps = ["-map", "[aout]"]
     else:
-        audio_maps = ["-map", "0:a?"]
+        audio_maps = []
 
     with tempfile.NamedTemporaryFile(suffix=".mp4", dir=output_path.parent, delete=False) as temp_file:
         temp_path = Path(temp_file.name)
     try:
-        # v1.1.0 - CRF Profile Selection with intelligent preset
+        # v1.2.0 - CRF Profile Selection with intelligent preset
         profile = CRF_PROFILES.get(export_profile, CRF_PROFILES["balanced"])
         print(f"[Render] Export profile: {export_profile} - {profile['desc']}")
 

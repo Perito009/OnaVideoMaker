@@ -1,4 +1,4 @@
-﻿# OnaVideoMaker Build Script v1.1.0
+﻿# OnaVideoMaker Build Script v1.2.0
 # Complete build with FFmpeg, ZIP, Installer, and automatic cleanup
 # Usage: .\build.ps1
 
@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "Building OnaVideoMaker v1.1.0" -ForegroundColor Cyan
+Write-Host "Building OnaVideoMaker v1.2.0" -ForegroundColor Cyan
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -74,6 +74,7 @@ foreach ($item in $cacheItems) {
 # 4. PyInstaller Build
 Write-Host "[PyInstaller] Compiling..." -ForegroundColor Yellow
 & $py -m PyInstaller --noconfirm --clean --windowed --name OnaVideoMaker @ffiArgs `
+    --icon "assets\icon.ico" --version-file "version_info.txt" `
     --collect-all faster_whisper --collect-all ctranslate2 `
     --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module streamlit `
     --exclude-module matplotlib --exclude-module tkinter --exclude-module IPython `

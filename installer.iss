@@ -1,7 +1,7 @@
 ﻿
 [Setup]
 AppName=OnaVideoMaker
-AppVersion=1.1.0
+AppVersion=1.2.0
 DefaultDirName={autopf}\OnaVideoMaker
 DefaultGroupName=OnaVideoMaker
 OutputDir=dist
@@ -9,6 +9,10 @@ OutputBaseFilename=OnaVideoMaker-Setup
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile=assets\icon.ico
+UninstallDisplayIcon={app}\OnaVideoMaker.exe
+AppPublisher=OnaVideoMaker
+WizardStyle=modern
 
 [Files]
 Source: "dist\OnaVideoMaker\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
