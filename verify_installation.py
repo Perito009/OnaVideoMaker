@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 print("=" * 70)
-print("VERIFICATION OnaVideoMaker v1.2.0")
+print("VERIFICATION OnaVideoMaker v1.3.0")
 print("=" * 70)
 
 # 1. Verifier la version dans le code
@@ -17,8 +17,8 @@ try:
     import desktop_app
     version = desktop_app.APP_VERSION
     print(f"    OK: APP_VERSION = {version}")
-    if version != "1.2.0":
-        print(f"    WARNING: Version attendue 1.2.0, trouvee {version}")
+    if version != "1.3.0":
+        print(f"    WARNING: Version attendue 1.3.0, trouvee {version}")
 except Exception as e:
     print(f"    ERROR: {e}")
 

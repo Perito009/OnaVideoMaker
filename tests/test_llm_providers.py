@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,6 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import httpx
 import pytest
 from openai import OpenAI
+from PySide6.QtCore import QPoint, QThread, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import desktop_app
@@ -419,6 +422,262 @@ def test_camera_preview_draws_the_zone_on_a_real_video_frame(qt_app, tmp_path):
     with_video = desktop_app.CameraPreviewDialog(None, video)
     with_video.update_preview(330, 280, 1320, 800)
     assert with_video.frame is not None and not with_video.canvas.pixmap().isNull()
+
+
+@pytest.mark.parametrize(("destination", "expected"), [
+    (QPoint(140, 130), (390, 360)),
+    (QPoint(1, 1), (0, 0)),
+    (QPoint(639, 359), (1590, 800)),
+])
+def test_camera_preview_drag_updates_and_clamps_position(qt_app, destination, expected):
+    dialog = desktop_app.CameraPreviewDialog(None, None)
+    dialog.update_preview(330, 280, 300, 300)
+    dialog.show()
+    qt_app.processEvents()
+    QTest.mousePress(dialog.canvas, Qt.LeftButton, pos=QPoint(110, 110))
+    QTest.mouseMove(dialog.canvas, destination)
+    QTest.mouseRelease(dialog.canvas, Qt.LeftButton, pos=destination)
+    assert (dialog.region["cam_x"].value(), dialog.region["cam_y"].value()) == expected
+    assert (dialog.region["cam_w"].value(), dialog.region["cam_h"].value()) == (330, 280)
+    dialog.close()
+
+
+def test_camera_preview_click_outside_does_not_drag(qt_app):
+    dialog = desktop_app.CameraPreviewDialog(None, None)
+    dialog.update_preview(330, 280, 300, 300)
+    dialog.show()
+    qt_app.processEvents()
+    QTest.mousePress(dialog.canvas, Qt.LeftButton, pos=QPoint(10, 10))
+    QTest.mouseMove(dialog.canvas, QPoint(140, 130))
+    QTest.mouseRelease(dialog.canvas, Qt.LeftButton, pos=QPoint(140, 130))
+    assert (dialog.region["cam_x"].value(), dialog.region["cam_y"].value()) == (300, 300)
+    dialog.close()
+
+
+def test_preview_saves_manual_camera_settings(window, monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(desktop_app, "SETTINGS_FILE", settings_file)
+    monkeypatch.setattr(desktop_app, "load_settings", lambda: json.loads(settings_file.read_text(encoding="utf-8")))
+    desktop_app.save_settings({"provider": "Groq"})
+
+    def accept_with_changes(dialog):
+        dialog.show()
+        QApplication.processEvents()
+        QTest.mousePress(dialog.canvas, Qt.LeftButton, pos=QPoint(450, 276))
+        QTest.mouseMove(dialog.canvas, QPoint(410, 216))
+        QTest.mouseRelease(dialog.canvas, Qt.LeftButton, pos=QPoint(410, 216))
+        return desktop_app.QDialog.Accepted
+
+    monkeypatch.setattr(desktop_app.CameraPreviewDialog, "exec", accept_with_changes)
+    window._show_camera_preview()
+    saved = desktop_app.load_settings()
+    assert saved["provider"] == "Groq"
+    assert saved["cam_x"] == window.cam["cam_x"].value() == 1200
+    assert saved["cam_y"] == window.cam["cam_y"].value() == 620
+    assert not saved["auto_cam"] and not window.auto_cam.isChecked()
+
+
+def test_preview_cancel_does_not_save_drag(window, monkeypatch):
+    monkeypatch.setattr(desktop_app, "save_settings", lambda settings: pytest.fail("unexpected save"))
+
+    def cancel_after_drag(dialog):
+        dialog.show()
+        QApplication.processEvents()
+        QTest.mousePress(dialog.canvas, Qt.LeftButton, pos=QPoint(450, 276))
+        QTest.mouseMove(dialog.canvas, QPoint(410, 216))
+        QTest.mouseRelease(dialog.canvas, Qt.LeftButton, pos=QPoint(410, 216))
+        return desktop_app.QDialog.Rejected
+
+    monkeypatch.setattr(desktop_app.CameraPreviewDialog, "exec", cancel_after_drag)
+    window._show_camera_preview()
+    assert (window.cam["cam_x"].value(), window.cam["cam_y"].value()) == (1320, 800)
+    assert window.auto_cam.isChecked()
+
+
+def test_modes_hide_camera_settings(window):
+    assert not window.cam_box.isHidden() and not window.game_box.isHidden()
+    assert not window.lol_box.isHidden()
+    window.mode.setCurrentIndex(1)
+    assert window.cam_box.isHidden() and window.game_box.isHidden() and window.lol_box.isHidden()
+    window.mode.setCurrentIndex(0)
+    assert not window.cam_box.isHidden() and not window.game_box.isHidden() and not window.lol_box.isHidden()
+
+
+def test_lol_capture_worker_surfaces_connection_errors(qt_app, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("API indisponible")
+    monkeypatch.setattr(desktop_app.lol_events, "monitor_live_events", fail)
+    worker = desktop_app.LiveEventWorker(tmp_path / "events.json")
+    result = []
+    worker.finished.connect(lambda ok, message: result.append((ok, message)))
+    worker.run()
+    assert result and result[0][0] is False and "API indisponible" in result[0][1]
+
+
+def test_closing_window_stops_active_lol_capture(window, tmp_path, monkeypatch):
+    entered = threading.Event()
+    stopped = threading.Event()
+
+    def monitor(path, stop, update):
+        entered.set()
+        if stop.wait(5):
+            stopped.set()
+
+    monkeypatch.setattr(desktop_app.lol_events, "monitor_live_events", monitor)
+    worker = desktop_app.LiveEventWorker(tmp_path / "events.json")
+    thread = QThread(window)
+    worker.moveToThread(thread)
+    thread.started.connect(worker.run)
+    window.lol_worker, window.lol_thread = worker, thread
+    thread.start()
+    assert entered.wait(5)
+    try:
+        window.close()
+        assert stopped.is_set()
+        assert not thread.isRunning()
+    finally:
+        worker.stop()
+        thread.quit()
+        thread.wait(5000)
+
+
+def test_cancel_editing_does_not_stop_lol_capture(window):
+    window.worker = MagicMock()
+    window.lol_worker = MagicMock()
+    window.lol_thread = MagicMock()
+    window.lol_thread.isRunning.return_value = True
+    try:
+        window._cancel()
+        window.worker.cancel.assert_called_once()
+        window.lol_worker.stop.assert_not_called()
+    finally:
+        window.worker = window.lol_worker = window.lol_thread = None
+
+
+def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_facecam", lambda *args: pytest.fail("camera detection called"))
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
+    clip = {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "viral_score": 8}
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [clip])
+    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+        "cuts_to_keep": [{"start": 0, "end": 1}]
+    })
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(kwargs))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "mode": "normal", "auto_cam": True, "provider": "Groq", "llm_key": "test-key",
+        "giphy_key": "", "model": "test", "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert rendered == [{"mode": "normal"}]
+
+
+def test_worker_uses_synchronized_game_events_and_keeps_fight(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 35.0)
+    events_path = tmp_path / "events.json"
+    desktop_app.lol_events.save_events(events_path, [
+        {"id": 1, "time": 254.3, "type": "kill", "assists": 2},
+        {"id": 2, "time": 259.4, "type": "kill", "assists": 1},
+    ])
+    prompts = []
+    def select(prompt, **kwargs):
+        prompts.append(prompt)
+        return [{"clip_id": "clip_01", "start_time": 0, "end_time": 10, "viral_score": 8}]
+    monkeypatch.setattr(pipeline, "run_agent_1", select)
+    monkeypatch.setattr(pipeline, "ensure_minimum_clips", lambda clips, *args: clips)
+    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+        "cuts_to_keep": [{"start": 2, "end": 3}], "crossfades": [{"at_cut": 0}]
+    })
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.webm", None, {
+        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test",
+        "cam_w": 330, "cam_h": 280, "cam_x": 1320, "cam_y": 800,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+        "lol_events_path": str(events_path), "lol_video_start": 238, "lol_visual": False,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert "16.3s : kill, 2 assistance(s)" in prompts[0]
+    event_render = next(args for args in rendered if args[1].get("protected_game_event"))
+    assert event_render[1]["start_time"] == 0
+    assert event_render[1]["end_time"] == pytest.approx(29.4)
+    assert event_render[2]["cuts_to_keep"] == [{"start": 0.0, "end": pytest.approx(29.4)}]
+    assert event_render[2]["crossfades"] == []
+
+
+@pytest.mark.parametrize(("action", "start"), [(100, 40), (30, 0)])
+def test_gaming_action_keeps_available_minute_in_render(tmp_path, monkeypatch, action, start):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 200.0)
+    clip = {"clip_id": "clip_01", "start_time": action, "end_time": action + 10,
+            "action_start_time": action, "viral_score": 8}
+    agent_options = []
+    def select(*args, **kwargs):
+        agent_options.append(kwargs)
+        return [clip]
+    monkeypatch.setattr(pipeline, "run_agent_1", select)
+    monkeypatch.setattr(pipeline, "ensure_minimum_clips", lambda clips, *args: clips)
+    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+        "cuts_to_keep": [{"start": 10, "end": 11}], "crossfades": [{"at_cut": 0, "duration": 0.3}]
+    })
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test",
+        "cam_w": 330, "cam_h": 280, "cam_x": 1320, "cam_y": 800,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert agent_options[0]["gaming_mode"] is True
+    assert clip["start_time"] == start
+    assert rendered[0][2]["cuts_to_keep"] == [{"start": 0.0, "end": action + 10 - start}]
+    assert rendered[0][2]["crossfades"] == []
+
+
+@pytest.mark.parametrize("action", [-1, 150, float("nan"), "invalide", True])
+def test_gaming_action_rejects_invalid_timestamp(action):
+    clip = {"start_time": 50, "end_time": 100, "action_start_time": action}
+    with pytest.raises(ValueError, match="action gaming"):
+        pipeline.preserve_gaming_action_context(clip, 120)
+
+
+def test_gaming_action_limits_duration_and_keeps_context():
+    clip = {"start_time": 10, "end_time": 500, "action_start_time": 300}
+    pipeline.preserve_gaming_action_context(clip, 600)
+    assert clip["start_time"] == 240
+    assert clip["end_time"] == 420
+
+
+def test_gaming_clip_without_action_is_limited_to_three_minutes():
+    clip = {"start_time": 10, "end_time": 300}
+    pipeline.preserve_gaming_action_context(clip, 600)
+    assert clip["end_time"] == 190
 
 
 def test_gameplay_crop_defaults_to_full_frame_and_is_clamped():

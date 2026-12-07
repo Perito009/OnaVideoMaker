@@ -19,6 +19,41 @@ Lien de telechargement windows : [Télécharger](https://github.com/Perito009/On
 - Conversion 9:16 optimisée pour TikTok, Instagram Reels, YouTube Shorts
 - Zoom dynamique sur les moments clés
 - Prévisualisation caméra en temps réel avec ajustement XY en direct
+- Mode Gaming : disposition webcam et jeu existante. Dans l'aperçu, fais glisser
+  le cadre vert de la webcam et clique sur « Enregistrer » pour utiliser et mémoriser le
+  cadrage manuel ; la détection automatique est alors désactivée.
+- Mode Montage normal : recadrage central de la vidéo en 9:16, sans détection
+  ni panneau webcam. Les réglages gaming restent mémorisés.
+
+En mode Gaming, l'IA utilise les paroles et le chat. Pour League of Legends,
+deux sources locales facultatives peuvent également signaler les kills :
+
+- **Suivi en direct** : pendant la partie, clique sur « Démarrer le suivi LoL »
+  et choisis un fichier JSON. Arrête le suivi avant de fermer le jeu ; le
+  fichier est mis à jour pendant la partie. Les événements indiquent les kills
+  de tous les joueurs et le nombre d'assistances, sans conserver leurs noms.
+  La vidéo doit être enregistrée séparément.
+- **VOD seule** : active « Détection visuelle expérimentale ». Windows OCR
+  analyse localement les annonces de kill en français ou en anglais ; un pack
+  de langue OCR correspondant doit être installé. Les annonces masquées,
+  illisibles ou trop brèves peuvent être manquées, et des faux positifs sont
+  possibles. La détection visuelle ne reconnaît pas les assistances.
+
+Pour synchroniser le suivi avec une VOD du même match, sélectionne le JSON et
+indique l'horloge de la partie au début de la vidéo, en secondes (3:58 = 238).
+Lors d'un replay, une avance dans la timeline peut sauter des événements et un
+retour en arrière interrompt le suivi ; lire le replay sans saut. Une VOD sans
+fichier d'événements ne bénéficie que des paroles, du chat et, si elle est
+activée, de la détection visuelle expérimentale.
+
+Les extraits d'événements conservent jusqu'à 75 secondes avant le premier kill
+détecté et incluent les kills regroupés, sans coupe, dans la limite de trois
+minutes. Les extraits qui se chevauchent sont regroupés ; si leur durée dépasse
+trois minutes, ils sont séparés sans doublon et une partie du contexte peut se
+trouver dans l'extrait précédent. Un kill ne donne pas le début exact du combat : une minute avant ce
+début ne peut donc pas être garantie. Si la vidéo est trop courte, seul le
+contexte disponible est conservé. Pour les actions dont le début est identifié
+par l'IA, une minute précédente est préservée si elle existe.
 
 ### 🎨 **Montage Professionnel**
 - Sous-titrage automatique via Whisper

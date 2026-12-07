@@ -15,6 +15,14 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ---
 
+## [1.3.0] - 2026-12-07
+
+### ✨ Ajoutées
+- Mode gaming avec réglages manuels de la webcam et préservation des actions de jeu.
+- Collecte locale des événements League of Legends avec horodatage via OCR.
+
+---
+
 ## [1.0.4] - 2024-01-15
 
 ### ✨ Ajoutées

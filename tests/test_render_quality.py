@@ -16,6 +16,31 @@ def _frame_at(path, seconds):
     raise AssertionError(f"No frame at {seconds}s")
 
 
+def test_normal_render_uses_single_full_height_video(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "source.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=5",
+        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    monkeypatch.setattr(pipeline, "detect_facecam", lambda *args: pytest.fail("camera detection called"))
+    output = tmp_path / "normal.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "normal", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}],
+         "zoom_events": [{"start": 0, "end": 0.8, "scale": 1.1, "target": "facecam"}]},
+        [], output, mode="normal",
+    )
+    frame = _frame_at(output, 0.4)
+    assert frame.shape[:2] == (1920, 1080)
+    assert frame[200, 540, 2] > 180 and frame[1700, 540, 2] > 180
+
+
 @pytest.mark.parametrize("kind", ["png", "mp4", "gif"])
 def test_real_render_keeps_memes_visible_and_syncs_cuts(tmp_path, monkeypatch, kind):
     ffmpeg = shutil.which("ffmpeg")

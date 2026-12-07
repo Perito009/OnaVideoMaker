@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation - Prévisualisation Caméra v1.0.4
+# 📖 Guide d'Utilisation - Prévisualisation Caméra
 
 ## 🎯 Nouvelle Fonctionnalité: Aperçu Caméra en Temps Réel
 
@@ -6,8 +6,8 @@
 
 1. **Lancez l'application OnaVideoMaker**
 2. **Localisez la section "Configuration"** sur la gauche
-3. **Cherchez le bouton "👁 Prévisualiser la caméra"**
-   - Il est situé juste après les 4 paramètres caméra (largeur, hauteur, X, Y)
+3. Sélectionnez le mode **Gaming**
+4. Dans la section **Zone de jeu**, cliquez sur **👁 Prévisualiser la caméra**
 
 ### Ajustement des Paramètres Caméra
 
@@ -22,34 +22,13 @@ La section de configuration contient 4 champs numérotés:
 
 ### Utilisation Pas à Pas
 
-#### Méthode 1: Avec l'Aperçu Interactif
+#### Avec l'Aperçu Interactif
 
 ```
-1. Modifiez "Webcam largeur" (ex: 320)
-   → L'aperçu se met à jour automatiquement si ouvert
-   
-2. Modifiez "Webcam hauteur" (ex: 240)
-   → Vous voyez la boîte changer de taille
-
-3. Modifiez "Webcam X" (ex: 1600)
-   → La boîte se déplace horizontalement
-
-4. Modifiez "Webcam Y" (ex: 100)
-   → La boîte se déplace verticalement
-
-5. Cliquez sur "👁 Prévisualiser la caméra"
-   → Fenêtre s'ouvre avec l'aperçu complet
-```
-
-#### Méthode 2: Aperçu en Continu
-
-```
-1. Ouvrez d'abord la fenêtre "👁 Prévisualiser la caméra"
-2. Gardez-la ouverte
-3. Ajustez les 4 paramètres dans la main window
-4. L'aperçu se met à jour AUTOMATIQUEMENT
-   → Vous voyez en temps réel l'effet des changements!
-5. Fermez quand satisfait
+1. Ouvrez l'aperçu et modifiez Largeur, Hauteur, Position X et Position Y.
+2. Le cadre vert se met à jour sur l'image de la vidéo.
+3. Cliquez sur Enregistrer pour mémoriser le cadrage manuel et désactiver
+   la détection automatique. Annuler laisse les réglages inchangés.
 ```
 
 ### Comprendre l'Aperçu Visuel
