@@ -9,8 +9,8 @@ import traceback
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
+from PySide6.QtCore import QObject, QPointF, QThread, QTimer, QUrl, Signal, Qt
+from PySide6.QtGui import QDesktopServices, QIcon, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
@@ -25,6 +25,7 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import main as pipeline  # noqa: E402
+import lol_events  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
@@ -276,6 +277,53 @@ def _grab_preview_frame(video_path: Path | None, width: int = 640, height: int =
     return None
 
 
+class CameraPreviewCanvas(QLabel):
+    camera_moved = Signal(int, int)
+    SOURCE_W, SOURCE_H = 1920, 1080
+
+    def __init__(self):
+        super().__init__()
+        self.camera_region = (1, 1, 0, 0)
+        self.drag_origin: QPointF | None = None
+        self.drag_position = (0, 0)
+        self.setMouseTracking(True)
+
+    def _over_camera(self, pos: QPointF) -> bool:
+        w, h, x, y = self.camera_region
+        sx, sy = self.width() / self.SOURCE_W, self.height() / self.SOURCE_H
+        return x * sx <= pos.x() <= (x + w) * sx and y * sy <= pos.y() <= (y + h) * sy
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton and self._over_camera(event.position()):
+            self.drag_origin = event.position()
+            self.drag_position = self.camera_region[2:]
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.drag_origin is not None:
+            w, h, _, _ = self.camera_region
+            dx = round((event.position().x() - self.drag_origin.x()) * self.SOURCE_W / self.width())
+            dy = round((event.position().y() - self.drag_origin.y()) * self.SOURCE_H / self.height())
+            x = max(0, min(self.drag_position[0] + dx, self.SOURCE_W - w))
+            y = max(0, min(self.drag_position[1] + dy, self.SOURCE_H - h))
+            self.camera_moved.emit(x, y)
+            event.accept()
+            return
+        self.setCursor(Qt.OpenHandCursor if self._over_camera(event.position()) else Qt.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton and self.drag_origin is not None:
+            self.drag_origin = None
+            self.setCursor(Qt.OpenHandCursor if self._over_camera(event.position()) else Qt.ArrowCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class CameraPreviewDialog(QDialog):
     """Aperçu de la zone webcam (cadre vert) posée sur une image de la vidéo."""
 
@@ -291,15 +339,16 @@ class CameraPreviewDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
 
-        self.canvas = QLabel()
+        self.canvas = CameraPreviewCanvas()
         self.canvas.setFixedSize(self.CANVAS_W, self.CANVAS_H)
         self.canvas.setStyleSheet("background: #000; border: 1px solid #2a3556; border-radius: 10px;")
         self.canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.canvas.camera_moved.connect(self._move_camera)
         layout.addWidget(self.canvas, 0, Qt.AlignCenter)
 
-        hint = ("Cadre vert : webcam. Pointillés ambre : zone de jeu (si personnalisée). Base 1920×1080."
+        hint = ("Fais glisser le cadre vert pour déplacer la webcam. Pointillés ambre : zone de jeu. Base 1920×1080."
                 if self.frame else
-                "Sélectionne une vidéo pour voir les zones sur son image (base 1920×1080).")
+                "Fais glisser le cadre vert pour déplacer la webcam. Sélectionne une vidéo pour voir son image.")
         info_label = QLabel(hint)
         info_label.setObjectName("updateStatus")
         info_label.setWordWrap(True)
@@ -330,6 +379,10 @@ class CameraPreviewDialog(QDialog):
         values = tuple(self.region[key].value() for key in ("cam_w", "cam_h", "cam_x", "cam_y"))
         self.update_preview(*values, game=self.game_region)
 
+    def _move_camera(self, x: int, y: int) -> None:
+        self.update_preview(self.region["cam_w"].value(), self.region["cam_h"].value(),
+                            x, y, game=self.game_region)
+
     def update_preview(self, cam_w: int, cam_h: int, cam_x: int, cam_y: int,
                        game: tuple[int, int, int, int] | None = None):
         """Dessine la zone webcam (vert) et la zone de jeu (ambre) sur l'image de la vidéo."""
@@ -341,6 +394,7 @@ class CameraPreviewDialog(QDialog):
             blocked = spin.blockSignals(True)
             spin.setValue(value)
             spin.blockSignals(blocked)
+        self.canvas.camera_region = (cam_w, cam_h, cam_x, cam_y)
         pixmap = self.frame.copy() if self.frame else QPixmap(self.CANVAS_W, self.CANVAS_H)
         if not self.frame:
             pixmap.fill(QColor("#0e1426"))
@@ -445,33 +499,52 @@ class Worker(QObject):
             self._check()
 
             self.log.emit("Étape 3/4 : Agent 1 (sélection des moments)")
-            if gaming:
-                self.log.emit("Les actions sont recherchées dans les paroles et le chat ; "
-                              "la détection visuelle des kills et assistances n'est pas encore disponible.")
             video_duration = pipeline.get_video_duration(self.video)
+            game_events = []
+            if gaming and cfg.get("lol_events_path"):
+                game_events.extend(lol_events.load_video_events(
+                    Path(cfg["lol_events_path"]), cfg["lol_video_start"], video_duration))
+                self.log.emit(f"[LoL] {len(game_events)} événement(s) synchronisé(s) avec la vidéo.")
+            if gaming and cfg.get("lol_visual"):
+                self.log.emit("[LoL] Analyse visuelle expérimentale en cours ; certains kills peuvent être manqués.")
+                visual = lol_events.detect_video_events(self.video, self._check)
+                game_events.extend(visual)
+                self.log.emit(f"[LoL] {len(visual)} annonce(s) visuelle(s) détectée(s).")
+            transcript = pipeline.format_transcript_for_agent1(words, peaks)
+            if game_events:
+                transcript += "\n\n=== ÉVÉNEMENTS DE JEU LOCAUX ===\n" + "\n".join(
+                    f"- {event['time']:.1f}s : "
+                    + ("annonce visuelle expérimentale" if event["type"] == "kill_visuel" else
+                       f"kill, {event['assists']} assistance(s)")
+                    for event in sorted(game_events, key=lambda item: item["time"])
+                )
+                transcript += "\nCes instants indiquent les kills, pas forcément le début du combat."
             agent_options = {"gaming_mode": True} if gaming and "mode" in cfg else {}
             clips = pipeline.run_agent_1(
-                pipeline.format_transcript_for_agent1(words, peaks),
+                transcript,
                 llm_client=llm_client, model_name=cfg["model"],
                 video_duration=video_duration, **agent_options,
             )
+            found = len(clips)
             if gaming:
                 for clip in clips:
                     pipeline.preserve_gaming_action_context(clip, video_duration)
+            if game_events:
+                clips = lol_events.add_event_clips(clips, game_events, video_duration)
             self.progress.emit(40)
-            found = len(clips)
+            before_fallback = len(clips)
             clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration)
             if not clips:
                 raise ValueError("Impossible de créer un extrait : durée vidéo invalide.")
-            if len(clips) > found:
+            if len(clips) > before_fallback:
                 self.log.emit(
-                    f"Le LLM a proposé {found} extrait(s) : {len(clips) - found} extrait(s) de secours "
+                    f"Le LLM a proposé {found} extrait(s) : {len(clips) - before_fallback} extrait(s) de secours "
                     f"ajouté(s) pour atteindre {len(clips)}."
                 )
             if found == 0:
                 self._notify_low_potential(
                     "Le LLM n'a trouvé aucun extrait à fort potentiel. "
-                    "Le montage va continuer avec des extraits de secours."
+                    "Le montage va continuer avec les extraits disponibles."
                 )
             elif all(
                 not isinstance(clip.get("viral_score"), (int, float))
@@ -495,7 +568,7 @@ class Worker(QObject):
                     used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
                 )
-                if gaming and clip.get("action_start_time") is not None:
+                if gaming and (clip.get("action_start_time") is not None or clip.get("protected_game_event")):
                     plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
                     plan["crossfades"] = []
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
@@ -525,6 +598,26 @@ class Worker(QObject):
             sys.stdout = old_stdout
 
 
+class LiveEventWorker(QObject):
+    progress = Signal(float, int)
+    finished = Signal(bool, str)
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.path = path
+        self.stop_event = threading.Event()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def run(self):
+        try:
+            lol_events.monitor_live_events(self.path, self.stop_event, self.progress.emit)
+            self.finished.emit(True, "Suivi LoL arrêté ; événements enregistrés.")
+        except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as exc:
+            self.finished.emit(False, f"Suivi LoL interrompu : {exc}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -536,6 +629,8 @@ class MainWindow(QMainWindow):
         self.worker: Worker | None = None
         self.update_thread: QThread | None = None
         self.update_worker: UpdateChecker | None = None
+        self.lol_thread: QThread | None = None
+        self.lol_worker: LiveEventWorker | None = None
 
         root = QWidget()
         root.setObjectName("root")
@@ -654,6 +749,34 @@ class MainWindow(QMainWindow):
         self.game_custom.toggled.connect(self._on_game_custom_toggled)
         self._on_game_custom_toggled(self.game_custom.isChecked())
         game_form.addRow(btn_camera_preview)
+
+        self.lol_box = QGroupBox("Actions League of Legends")
+        lol_form = self._new_form(self.lol_box)
+        self.lol_visual = QCheckBox("Détection visuelle expérimentale sur la VOD")
+        self.lol_visual.setChecked(bool(self.settings.get("lol_visual", False)))
+        self.lol_visual.setToolTip("Analyse locale des annonces de kill en français ou en anglais. "
+                                   "Des événements peuvent être manqués ou détectés à tort.")
+        lol_form.addRow("", self.lol_visual)
+        self.lol_events_edit = FileDropEdit({".json"})
+        self.lol_events_edit.setText(self.settings.get("lol_events_path", ""))
+        self.lol_events_edit.setPlaceholderText("Événements LoL enregistrés (optionnel)")
+        lol_form.addRow("Événements locaux", self.lol_events_edit)
+        self.lol_pick = QPushButton("Choisir les événements…")
+        self.lol_pick.clicked.connect(self._pick_lol_events)
+        lol_form.addRow("", self.lol_pick)
+        self.lol_video_start = QSpinBox()
+        self.lol_video_start.setRange(0, 86400)
+        self.lol_video_start.setValue(int(self.settings.get("lol_video_start", 0)))
+        self.lol_video_start.setSuffix(" s")
+        self.lol_video_start.setToolTip("Horloge du jeu au début de la vidéo, en secondes "
+                                        "(exemple : 3 min 58 = 238).")
+        lol_form.addRow("Horloge du jeu au début de la vidéo", self.lol_video_start)
+        self.lol_capture_btn = QPushButton("Démarrer le suivi LoL")
+        self.lol_capture_btn.clicked.connect(self._toggle_lol_capture)
+        lol_form.addRow("", self.lol_capture_btn)
+        self.lol_status = QLabel("Suivi arrêté. Lance-le pendant la partie ou le replay.")
+        self.lol_status.setWordWrap(True)
+        lol_form.addRow("", self.lol_status)
         self.mode.currentIndexChanged.connect(self._on_mode_changed)
         self._on_mode_changed()
 
@@ -665,7 +788,7 @@ class MainWindow(QMainWindow):
         cfg_layout = QVBoxLayout(cfg_container)
         cfg_layout.setContentsMargins(0, 0, 12, 0)
         cfg_layout.setSpacing(16)
-        for box in (mode_box, ai_box, stt_box, cam_box, game_box):
+        for box in (mode_box, ai_box, stt_box, cam_box, game_box, self.lol_box):
             cfg_layout.addWidget(box)
         cfg_layout.addWidget(btn_assets)
         cfg_layout.addStretch(1)
@@ -685,8 +808,8 @@ class MainWindow(QMainWindow):
         source = QVBoxLayout(source_box)
         source.setContentsMargins(16, 24, 16, 14)
         source.setSpacing(10)
-        self.video_edit = FileDropEdit({".mp4", ".mkv", ".mov"})
-        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov) — glisse-dépose ici…")
+        self.video_edit = FileDropEdit({".mp4", ".mkv", ".mov", ".webm"})
+        self.video_edit.setPlaceholderText("VOD (.mp4, .mkv, .mov, .webm) — glisse-dépose ici…")
         self.video_edit.textChanged.connect(self._on_video_path_changed)
         b_video = QPushButton("Parcourir…")
         b_video.clicked.connect(self._pick_video)
@@ -822,6 +945,7 @@ class MainWindow(QMainWindow):
         gaming = self.mode.currentData() == "gaming"
         self.cam_box.setVisible(gaming)
         self.game_box.setVisible(gaming)
+        self.lol_box.setVisible(gaming)
 
     def _on_game_custom_toggled(self, checked: bool) -> None:
         for sb in self.game.values():
@@ -950,7 +1074,7 @@ class MainWindow(QMainWindow):
 
     def _pick_video(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choisir une VOD", str(pipeline.INPUT_DIR),
-                                           "Vidéos (*.mp4 *.mkv *.mov);;Tous (*.*)")
+                                           "Vidéos (*.mp4 *.mkv *.mov *.webm);;Tous (*.*)")
         if f:
             self.video_edit.setText(f)
 
@@ -980,6 +1104,42 @@ class MainWindow(QMainWindow):
         if f:
             self.chat_edit.setText(f)
 
+    def _pick_lol_events(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choisir les événements LoL", str(pipeline.WORK_DIR), "JSON (*.json)")
+        if path:
+            self.lol_events_edit.setText(path)
+
+    def _toggle_lol_capture(self) -> None:
+        if self.lol_thread and self.lol_thread.isRunning():
+            self.lol_worker.stop()
+            self.lol_capture_btn.setEnabled(False)
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Enregistrer les événements LoL",
+                                              str(pipeline.WORK_DIR / "lol_events.json"), "JSON (*.json)")
+        if not path:
+            return
+        self.lol_events_edit.setText(path)
+        self.lol_thread = QThread(self)
+        self.lol_worker = LiveEventWorker(Path(path))
+        self.lol_worker.moveToThread(self.lol_thread)
+        self.lol_thread.started.connect(self.lol_worker.run)
+        self.lol_worker.progress.connect(
+            lambda seconds, count: self.lol_status.setText(
+                f"Partie : {self._format_duration(seconds)} — {count} kill(s) enregistrés."))
+        self.lol_worker.finished.connect(self._lol_capture_finished)
+        self.lol_worker.finished.connect(self.lol_thread.quit)
+        self.lol_worker.finished.connect(self.lol_worker.deleteLater)
+        self.lol_capture_btn.setText("Arrêter le suivi LoL")
+        self.lol_status.setText("Connexion à la partie ou au replay…")
+        self.lol_thread.start()
+
+    def _lol_capture_finished(self, ok: bool, message: str) -> None:
+        self.lol_capture_btn.setEnabled(True)
+        self.lol_capture_btn.setText("Démarrer le suivi LoL")
+        self.lol_status.setText(message)
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, message)
+
     def _refresh_results(self) -> None:
         self.results.clear()
         for p in sorted(pipeline.OUTPUT_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -1001,6 +1161,10 @@ class MainWindow(QMainWindow):
             return
         if not self.model.currentText().strip():
             QMessageBox.warning(self, APP_NAME, "Renseigne un modèle LLM.")
+            return
+        if (self.mode.currentData() == "gaming" and self.lol_events_edit.text().strip()
+                and not Path(self.lol_events_edit.text().strip()).is_file()):
+            QMessageBox.warning(self, APP_NAME, "Le fichier d'événements LoL est introuvable.")
             return
 
         # Tester la connexion LLM avant de lancer le traitement
@@ -1033,6 +1197,9 @@ class MainWindow(QMainWindow):
 
         cfg = {
             "mode": self.mode.currentData(),
+            "lol_events_path": self.lol_events_edit.text().strip() if self.mode.currentData() == "gaming" else "",
+            "lol_video_start": self.lol_video_start.value(),
+            "lol_visual": self.lol_visual.isChecked(),
             "provider": self._provider,
             "llm_key": self.llm_key.text().strip(),
             "giphy_key": self.giphy_key.text().strip(),
@@ -1129,6 +1296,10 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             self.thread.quit()
             self.thread.wait(3000)
+        if self.lol_worker and self.lol_thread and self.lol_thread.isRunning():
+            self.lol_worker.stop()
+            self.lol_thread.quit()
+            self.lol_thread.wait()
         if self.update_thread and self.update_thread.isRunning():
             self.update_thread.quit()
             self.update_thread.wait(6000)

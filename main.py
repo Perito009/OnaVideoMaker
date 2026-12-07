@@ -666,10 +666,11 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
         if video_duration is not None else ""
     )
     gaming_instruction = (
-        "\nEn mode gaming, recherche aussi les actions de jeu décrites dans les paroles ou le chat, "
-        "par exemple un kill ou une assistance, même sans pic de chat. Pour chaque clip dont le début "
+        "\nEn mode gaming, recherche aussi les actions de jeu décrites dans les paroles, le chat ou "
+        "les événements locaux fournis, même sans pic de chat. Pour chaque clip dont le début "
         "d'une action est identifiable, ajoute action_start_time en secondes absolues ; sinon omets ce champ. "
-        "Ne prétends pas avoir vu la vidéo : seuls la transcription et le chat sont fournis."
+        "Un horodatage de kill n'indique pas forcément le début du combat. "
+        "Ne prétends pas avoir vu la vidéo : seules les données textuelles sont fournies."
         if gaming_mode else ""
     )
     response = chat_completion(
@@ -692,8 +693,10 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
 
 
 def preserve_gaming_action_context(clip: dict, video_duration: float) -> None:
-    """Conserve une minute avant le début d'une action identifiée par l'agent."""
+    """Limite le clip gaming à trois minutes et conserve le contexte disponible."""
     if "action_start_time" not in clip or clip["action_start_time"] is None:
+        clip["end_time"] = min(float(clip["end_time"]), float(clip["start_time"]) + 180.0)
+        validate_clip_times(clip, video_duration)
         return
     try:
         if isinstance(clip["action_start_time"], bool):
@@ -703,7 +706,10 @@ def preserve_gaming_action_context(clip: dict, video_duration: float) -> None:
         raise ValueError("Début de l'action gaming invalide.") from exc
     if not math.isfinite(action_start) or not 0 <= action_start < float(clip["end_time"]):
         raise ValueError("Début de l'action gaming hors de l'extrait.")
-    clip["start_time"] = max(0.0, min(float(clip["start_time"]), action_start - 60.0))
+    end = min(float(clip["end_time"]), action_start + 120.0)
+    start = min(float(clip["start_time"]), max(0.0, action_start - 60.0))
+    clip["start_time"] = max(0.0, start, end - 180.0)
+    clip["end_time"] = end
     validate_clip_times(clip, video_duration)
 
 

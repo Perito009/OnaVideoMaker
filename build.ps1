@@ -80,6 +80,7 @@ Write-Host "[PyInstaller] Compiling..." -ForegroundColor Yellow
     --exclude-module matplotlib --exclude-module tkinter --exclude-module IPython `
     --add-binary "bin\ffmpeg.exe;bin" `
     --add-data "assets;assets" `
+    --add-data "lol_ocr.ps1;." `
     desktop_app.py
 
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
