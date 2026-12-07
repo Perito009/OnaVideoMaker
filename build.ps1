@@ -1,4 +1,4 @@
-﻿# OnaVideoMaker Build Script v1.2.0
+# OnaVideoMaker Build Script v1.3.0
 # Complete build with FFmpeg, ZIP, Installer, and automatic cleanup
 # Usage: .\build.ps1
 
@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "Building OnaVideoMaker v1.2.0" -ForegroundColor Cyan
+Write-Host "Building OnaVideoMaker v1.3.0" -ForegroundColor Cyan
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -56,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to install dependencies" }
 # 3. Handle conda DLLs if needed
 $basePrefix = (& $py -c "import sys; print(sys.base_prefix)").Trim()
 $ffiArgs = @()
-$condaDlls = "^(ffi-?\d*|libssl-3-x64|libcrypto-3-x64|sqlite3|libbz2|liblzma|libexpat|zlib|zlib-ng2)\.dll$"
+$condaDlls = "^(ffi-?\d*|libssl-3-x64|libcrypto-3-x64|libmpdec-4|sqlite3|libbz2|liblzma|libexpat|zlib|zlib-ng2)\.dll$"
 foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $condaDlls })) {
     $ffiArgs += @("--add-binary", "$($f.FullName);.")
 }
@@ -151,5 +151,3 @@ Write-Host "  1. Test: dist\OnaVideoMaker\OnaVideoMaker.exe" -ForegroundColor Gr
 Write-Host "  2. Distribute: dist\OnaVideoMaker-Windows.zip" -ForegroundColor Gray
 Write-Host "  3. Release: Push to GitHub" -ForegroundColor Gray
 Write-Host ""
-Write-Host "Press ENTER to close this window..."
-$null = Read-Host

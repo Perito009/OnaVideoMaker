@@ -29,7 +29,7 @@ import lol_events  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
