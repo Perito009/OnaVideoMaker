@@ -421,6 +421,105 @@ def test_camera_preview_draws_the_zone_on_a_real_video_frame(qt_app, tmp_path):
     assert with_video.frame is not None and not with_video.canvas.pixmap().isNull()
 
 
+def test_preview_saves_manual_camera_settings(window, monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(desktop_app, "SETTINGS_FILE", settings_file)
+    monkeypatch.setattr(desktop_app, "load_settings", lambda: json.loads(settings_file.read_text(encoding="utf-8")))
+    desktop_app.save_settings({"provider": "Groq"})
+
+    def accept_with_changes(dialog):
+        dialog.region["cam_x"].setValue(100)
+        dialog.region["cam_y"].setValue(200)
+        return desktop_app.QDialog.Accepted
+
+    monkeypatch.setattr(desktop_app.CameraPreviewDialog, "exec", accept_with_changes)
+    window._show_camera_preview()
+    saved = desktop_app.load_settings()
+    assert saved["provider"] == "Groq"
+    assert saved["cam_x"] == window.cam["cam_x"].value() == 100
+    assert saved["cam_y"] == window.cam["cam_y"].value() == 200
+    assert not saved["auto_cam"] and not window.auto_cam.isChecked()
+
+
+def test_modes_hide_camera_settings(window):
+    assert not window.cam_box.isHidden() and not window.game_box.isHidden()
+    window.mode.setCurrentIndex(1)
+    assert window.cam_box.isHidden() and window.game_box.isHidden()
+    window.mode.setCurrentIndex(0)
+    assert not window.cam_box.isHidden() and not window.game_box.isHidden()
+
+
+def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_facecam", lambda *args: pytest.fail("camera detection called"))
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
+    clip = {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "viral_score": 8}
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [clip])
+    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+        "cuts_to_keep": [{"start": 0, "end": 1}]
+    })
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(kwargs))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "mode": "normal", "auto_cam": True, "provider": "Groq", "llm_key": "test-key",
+        "giphy_key": "", "model": "test", "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert rendered == [{"mode": "normal"}]
+
+
+@pytest.mark.parametrize(("action", "start"), [(100, 40), (30, 0)])
+def test_gaming_action_keeps_available_minute_in_render(tmp_path, monkeypatch, action, start):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 200.0)
+    clip = {"clip_id": "clip_01", "start_time": action, "end_time": action + 10,
+            "action_start_time": action, "viral_score": 8}
+    agent_options = []
+    def select(*args, **kwargs):
+        agent_options.append(kwargs)
+        return [clip]
+    monkeypatch.setattr(pipeline, "run_agent_1", select)
+    monkeypatch.setattr(pipeline, "ensure_minimum_clips", lambda clips, *args: clips)
+    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+        "cuts_to_keep": [{"start": 10, "end": 11}], "crossfades": [{"at_cut": 0, "duration": 0.3}]
+    })
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test",
+        "cam_w": 330, "cam_h": 280, "cam_x": 1320, "cam_y": 800,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert agent_options[0]["gaming_mode"] is True
+    assert clip["start_time"] == start
+    assert rendered[0][2]["cuts_to_keep"] == [{"start": 0.0, "end": action + 10 - start}]
+    assert rendered[0][2]["crossfades"] == []
+
+
+@pytest.mark.parametrize("action", [-1, 150, float("nan"), "invalide", True])
+def test_gaming_action_rejects_invalid_timestamp(action):
+    clip = {"start_time": 50, "end_time": 100, "action_start_time": action}
+    with pytest.raises(ValueError, match="action gaming"):
+        pipeline.preserve_gaming_action_context(clip, 120)
+
+
 def test_gameplay_crop_defaults_to_full_frame_and_is_clamped():
     crop = desktop_app.Worker._gameplay_crop
     assert crop({}) == "iw:ih:0:0"

@@ -19,6 +19,18 @@ Lien de telechargement windows : [Télécharger](https://github.com/Perito009/On
 - Conversion 9:16 optimisée pour TikTok, Instagram Reels, YouTube Shorts
 - Zoom dynamique sur les moments clés
 - Prévisualisation caméra en temps réel avec ajustement XY en direct
+- Mode Gaming : disposition webcam et jeu existante. Dans l'aperçu, ajuste la
+  zone webcam et clique sur « Enregistrer » pour utiliser et mémoriser le
+  cadrage manuel ; la détection automatique est alors désactivée.
+- Mode Montage normal : recadrage central de la vidéo en 9:16, sans détection
+  ni panneau webcam. Les réglages gaming restent mémorisés.
+
+La sélection des moments repose actuellement sur la transcription et les pics
+du chat : elle ne reconnaît pas encore visuellement les kills ou assistances.
+Quand l'IA identifie le début d'une action à partir de ces données, le mode
+Gaming conserve sans coupe la minute précédente (ou la partie disponible si
+l'action survient avant la première minute). Cette conservation dépend donc de
+l'identification et de l'horodatage de l'action par l'IA.
 
 ### 🎨 **Montage Professionnel**
 - Sous-titrage automatique via Whisper

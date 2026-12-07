@@ -305,15 +305,42 @@ class CameraPreviewDialog(QDialog):
         info_label.setWordWrap(True)
         layout.addWidget(info_label)
 
-        ok_btn = QPushButton("Fermer")
+        self.region = {}
+        self.game_region = None
+        form = QFormLayout()
+        for key, label, maximum in (("cam_w", "Largeur", 1920), ("cam_h", "Hauteur", 1080),
+                                     ("cam_x", "Position X", 1920), ("cam_y", "Position Y", 1080)):
+            spin = QSpinBox()
+            spin.setRange(1 if key in ("cam_w", "cam_h") else 0, maximum)
+            spin.valueChanged.connect(self._region_changed)
+            self.region[key] = spin
+            form.addRow(label, spin)
+        layout.addLayout(form)
+
+        buttons = QHBoxLayout()
+        cancel_btn = QPushButton("Annuler")
+        cancel_btn.clicked.connect(self.reject)
+        buttons.addWidget(cancel_btn)
+        ok_btn = QPushButton("Enregistrer")
         ok_btn.clicked.connect(self.accept)
-        layout.addWidget(ok_btn)
+        buttons.addWidget(ok_btn)
+        layout.addLayout(buttons)
+
+    def _region_changed(self) -> None:
+        values = tuple(self.region[key].value() for key in ("cam_w", "cam_h", "cam_x", "cam_y"))
+        self.update_preview(*values, game=self.game_region)
 
     def update_preview(self, cam_w: int, cam_h: int, cam_x: int, cam_y: int,
                        game: tuple[int, int, int, int] | None = None):
         """Dessine la zone webcam (vert) et la zone de jeu (ambre) sur l'image de la vidéo."""
         from PySide6.QtGui import QColor, QPainter, QPen
 
+        self.game_region = game
+        for key, value in zip(("cam_w", "cam_h", "cam_x", "cam_y"), (cam_w, cam_h, cam_x, cam_y)):
+            spin = self.region[key]
+            blocked = spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(blocked)
         pixmap = self.frame.copy() if self.frame else QPixmap(self.CANVAS_W, self.CANVAS_H)
         if not self.frame:
             pixmap.fill(QColor("#0e1426"))
@@ -385,7 +412,8 @@ class Worker(QObject):
             cfg = self.cfg
             llm_client = create_client(cfg["provider"], cfg["llm_key"])
             pipeline.GIPHY_API_KEY = cfg["giphy_key"]
-            if cfg.get("auto_cam"):
+            gaming = cfg.get("mode", "gaming") == "gaming"
+            if gaming and cfg.get("auto_cam"):
                 self.log.emit("Détection automatique de la webcam…")
                 detected = pipeline.detect_facecam(self.video)
                 if detected:
@@ -395,9 +423,10 @@ class Worker(QObject):
                 else:
                     self.log.emit("Webcam non détectée : utilisation des réglages manuels.")
             # Les réglages sont exprimés sur une base 1920x1080 ; on les rend indépendants de la résolution réelle.
-            pipeline.FACECAM_CROP = (f"iw*{cfg['cam_w'] / 1920:.5f}:ih*{cfg['cam_h'] / 1080:.5f}:"
-                                     f"iw*{cfg['cam_x'] / 1920:.5f}:ih*{cfg['cam_y'] / 1080:.5f}")
-            pipeline.GAMEPLAY_CROP = self._gameplay_crop(cfg)
+            if gaming:
+                pipeline.FACECAM_CROP = (f"iw*{cfg['cam_w'] / 1920:.5f}:ih*{cfg['cam_h'] / 1080:.5f}:"
+                                         f"iw*{cfg['cam_x'] / 1920:.5f}:ih*{cfg['cam_y'] / 1080:.5f}")
+            pipeline.GAMEPLAY_CROP = self._gameplay_crop(cfg) if gaming else "iw:ih:0:0"
 
             self.log.emit("Étape 1/4 : analyse du chat")
             peaks = pipeline.detect_chat_peaks(self.chat)
@@ -416,12 +445,19 @@ class Worker(QObject):
             self._check()
 
             self.log.emit("Étape 3/4 : Agent 1 (sélection des moments)")
+            if gaming:
+                self.log.emit("Les actions sont recherchées dans les paroles et le chat ; "
+                              "la détection visuelle des kills et assistances n'est pas encore disponible.")
             video_duration = pipeline.get_video_duration(self.video)
+            agent_options = {"gaming_mode": True} if gaming and "mode" in cfg else {}
             clips = pipeline.run_agent_1(
                 pipeline.format_transcript_for_agent1(words, peaks),
                 llm_client=llm_client, model_name=cfg["model"],
-                video_duration=video_duration,
+                video_duration=video_duration, **agent_options,
             )
+            if gaming:
+                for clip in clips:
+                    pipeline.preserve_gaming_action_context(clip, video_duration)
             self.progress.emit(40)
             found = len(clips)
             clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration)
@@ -459,13 +495,19 @@ class Worker(QObject):
                     used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
                 )
+                if gaming and clip.get("action_start_time") is not None:
+                    plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
+                    plan["crossfades"] = []
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
                 out = pipeline.OUTPUT_DIR / f"{self.video.stem}_{clip_id}_{safe}.mp4"
                 self.log.emit(f"[{i + 1}/{len(clips)}] Rendu vidéo FFmpeg en cours…")
-                camera = {key: cfg[key] for key in ("cam_w", "cam_h", "cam_x", "cam_y")}
-                pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, camera)
+                if gaming:
+                    camera = {key: cfg[key] for key in ("cam_w", "cam_h", "cam_x", "cam_y")}
+                    pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, camera)
+                else:
+                    pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, mode="normal")
                 for overlay in plan.get("overlays", []):
                     if overlay.get("meme_file"):
                         used_assets["memes"].add(overlay["meme_file"])
@@ -557,7 +599,16 @@ class MainWindow(QMainWindow):
         stt_form.addRow("Matériel", self.device)
         stt_form.addRow("Cœurs CPU Whisper", self.cpu_threads)
 
+        mode_box = QGroupBox("Mode de montage")
+        mode_form = self._new_form(mode_box)
+        self.mode = QComboBox()
+        self.mode.addItem("Gaming", "gaming")
+        self.mode.addItem("Montage normal (sans webcam)", "normal")
+        self.mode.setCurrentIndex(1 if self.settings.get("mode") == "normal" else 0)
+        mode_form.addRow("Mode", self.mode)
+
         cam_box = QGroupBox("Webcam")
+        self.cam_box = cam_box
         form = self._new_form(cam_box)
         self.auto_cam = QCheckBox("Détecter automatiquement la webcam")
         self.auto_cam.setToolTip("Repère le visage dans la vidéo au lancement. Décoche pour régler la zone à la main.")
@@ -583,6 +634,7 @@ class MainWindow(QMainWindow):
         btn_camera_preview.clicked.connect(self._show_camera_preview)
 
         game_box = QGroupBox("Zone de jeu")
+        self.game_box = game_box
         game_form = self._new_form(game_box)
         self.game_custom = QCheckBox("Cadrer la zone de jeu à la main")
         self.game_custom.setToolTip(
@@ -602,6 +654,8 @@ class MainWindow(QMainWindow):
         self.game_custom.toggled.connect(self._on_game_custom_toggled)
         self._on_game_custom_toggled(self.game_custom.isChecked())
         game_form.addRow(btn_camera_preview)
+        self.mode.currentIndexChanged.connect(self._on_mode_changed)
+        self._on_mode_changed()
 
         btn_assets = QPushButton("Ouvrir le dossier des mèmes / SFX")
         btn_assets.clicked.connect(lambda: self._open(pipeline.MEMES_DIR.parent))
@@ -611,7 +665,7 @@ class MainWindow(QMainWindow):
         cfg_layout = QVBoxLayout(cfg_container)
         cfg_layout.setContentsMargins(0, 0, 12, 0)
         cfg_layout.setSpacing(16)
-        for box in (ai_box, stt_box, cam_box, game_box):
+        for box in (mode_box, ai_box, stt_box, cam_box, game_box):
             cfg_layout.addWidget(box)
         cfg_layout.addWidget(btn_assets)
         cfg_layout.addStretch(1)
@@ -764,6 +818,11 @@ class MainWindow(QMainWindow):
         for sb in self.cam.values():
             sb.setEnabled(not checked)
 
+    def _on_mode_changed(self) -> None:
+        gaming = self.mode.currentData() == "gaming"
+        self.cam_box.setVisible(gaming)
+        self.game_box.setVisible(gaming)
+
     def _on_game_custom_toggled(self, checked: bool) -> None:
         for sb in self.game.values():
             sb.setEnabled(checked)
@@ -795,7 +854,21 @@ class MainWindow(QMainWindow):
 
         cam, game = self._preview_regions()
         self.camera_preview_dialog.update_preview(*cam, game=game)
-        self.camera_preview_dialog.exec()
+        if self.camera_preview_dialog.exec() == QDialog.Accepted:
+            values = {key: spin.value() for key, spin in self.camera_preview_dialog.region.items()}
+            if values["cam_x"] + values["cam_w"] > 1920 or values["cam_y"] + values["cam_h"] > 1080:
+                QMessageBox.warning(self, APP_NAME, "La zone webcam doit rester dans l'image 1920×1080.")
+                return
+            self.auto_cam.setChecked(False)
+            for key, value in values.items():
+                self.cam[key].setValue(value)
+            settings = load_settings()
+            settings.update(values)
+            settings["auto_cam"] = False
+            try:
+                save_settings(settings)
+            except OSError as exc:
+                QMessageBox.critical(self, APP_NAME, f"Impossible d'enregistrer la webcam : {exc}")
 
     def _check_for_updates(self) -> None:
         self.update_thread = QThread(self)
@@ -959,6 +1032,7 @@ class MainWindow(QMainWindow):
             chat = None
 
         cfg = {
+            "mode": self.mode.currentData(),
             "provider": self._provider,
             "llm_key": self.llm_key.text().strip(),
             "giphy_key": self.giphy_key.text().strip(),

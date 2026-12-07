@@ -658,12 +658,19 @@ Réponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schéma :
 
 
 def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, model_name: str | None = None,
-                video_duration: float | None = None) -> list[dict]:
+                video_duration: float | None = None, gaming_mode: bool = False) -> list[dict]:
     print("[Agent 1] Sélection des meilleurs moments...")
     duration_info = (
         f"Durée de la vidéo : {video_duration:.6f} secondes. "
         "Chaque clip doit commencer à 0 seconde ou après et se terminer avant ou à la fin de la vidéo.\n\n"
         if video_duration is not None else ""
+    )
+    gaming_instruction = (
+        "\nEn mode gaming, recherche aussi les actions de jeu décrites dans les paroles ou le chat, "
+        "par exemple un kill ou une assistance, même sans pic de chat. Pour chaque clip dont le début "
+        "d'une action est identifiable, ajoute action_start_time en secondes absolues ; sinon omets ce champ. "
+        "Ne prétends pas avoir vu la vidéo : seuls la transcription et le chat sont fournis."
+        if gaming_mode else ""
     )
     response = chat_completion(
         llm_client if llm_client is not None else client,
@@ -671,7 +678,7 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
-            {"role": "system", "content": AGENT_1_SYSTEM_PROMPT},
+            {"role": "system", "content": AGENT_1_SYSTEM_PROMPT + gaming_instruction},
             {"role": "user", "content": f"{duration_info}Voici les données du stream :\n\n{prompt_payload_text}"},
         ],
     )
@@ -682,6 +689,22 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
             validate_clip_times(clip, video_duration)
     (WORK_DIR / "agent1_clips.json").write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
     return clips
+
+
+def preserve_gaming_action_context(clip: dict, video_duration: float) -> None:
+    """Conserve une minute avant le début d'une action identifiée par l'agent."""
+    if "action_start_time" not in clip or clip["action_start_time"] is None:
+        return
+    try:
+        if isinstance(clip["action_start_time"], bool):
+            raise ValueError("horodatage booléen")
+        action_start = float(clip["action_start_time"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Début de l'action gaming invalide.") from exc
+    if not math.isfinite(action_start) or not 0 <= action_start < float(clip["end_time"]):
+        raise ValueError("Début de l'action gaming hors de l'extrait.")
+    clip["start_time"] = max(0.0, min(float(clip["start_time"]), action_start - 60.0))
+    validate_clip_times(clip, video_duration)
 
 
 MIN_CLIPS = 3
@@ -1179,8 +1202,12 @@ def render_clip_with_ffmpeg(
     words_data: list[dict],
     output_path: Path,
     detected_camera: dict | None = None,
+    *,
+    mode: str = "gaming",
 ) -> None:
     """Découpe les segments, télécharge les mèmes web si besoin, applique zooms/effets et exporte en 9:16."""
+    if mode not in ("gaming", "normal"):
+        raise ValueError(f"Mode de montage inconnu : {mode}")
     clip_id = clip_info["clip_id"]
     validate_clip_times(clip_info, get_video_duration(source_video))
     base_start = float(clip_info["start_time"])
@@ -1191,7 +1218,7 @@ def render_clip_with_ffmpeg(
     clip_work_dir.mkdir(parents=True, exist_ok=True)
 
     # Détecte la webcam si elle n'a pas été fournie
-    if detected_camera is None:
+    if mode == "gaming" and detected_camera is None:
         print(f"[Camera Detection] Détection automatique de la caméra en cours pour {clip_id}...")
         detected_camera = detect_facecam(source_video)
         if detected_camera:
@@ -1324,15 +1351,16 @@ def render_clip_with_ffmpeg(
         scale = min(1.35, max(1.0, float(z.get("scale", 1.12))))
         target = z.get("target", "facecam")
         for mapped_start, mapped_end in _map_interval_to_cuts(z_start, z_end, cuts):
-            if target == "gameplay":
+            if target == "gameplay" or mode == "normal":
                 game_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{game_zoom_expr})"
             else:
                 cam_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{cam_zoom_expr})"
 
     cam_zoom = (f",scale=w='trunc(iw*({cam_zoom_expr})/2)*2':h='trunc(ih*({cam_zoom_expr})/2)*2':eval=frame,"
                 "crop=1080:624:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
+    game_height = 1296 if mode == "gaming" else 1920
     game_zoom = (f",scale=w='trunc(iw*({game_zoom_expr})/2)*2':h='trunc(ih*({game_zoom_expr})/2)*2':eval=frame,"
-                 "crop=1080:1296:(iw-ow)/2:(ih-oh)/2") if game_zoom_expr != "1.0" else ""
+                 f"crop=1080:{game_height}:(iw-ow)/2:(ih-oh)/2") if game_zoom_expr != "1.0" else ""
     
     # Utilise la détection de caméra ou les coordonnées par défaut
     if detected_camera:
@@ -1346,15 +1374,21 @@ def render_clip_with_ffmpeg(
     # Source basse définition (< 720p) : agrandissement Lanczos + léger renforcement des contours
     sharpen = "unsharp=5:5:0.6:5:5:0.0," if get_video_height(source_video) < 720 else ""
 
-    filter_parts = [
-        f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
-        f"scale=1080:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:624{cam_zoom},"
-        f"{sharpen}{color_enhance}[cam]",
-        f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
-        f"scale=1080:1296:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1296{game_zoom},"
-        f"{sharpen}{color_enhance}[game]",
-        "[cam][game]vstack=inputs=2[base_v]",
-    ]
+    if mode == "gaming":
+        filter_parts = [
+            f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
+            f"scale=1080:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:624{cam_zoom},"
+            f"{sharpen}{color_enhance}[cam]",
+            f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
+            f"scale=1080:1296:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1296{game_zoom},"
+            f"{sharpen}{color_enhance}[game]",
+            "[cam][game]vstack=inputs=2[base_v]",
+        ]
+    else:
+        filter_parts = [
+            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop=1080:1920{game_zoom},{sharpen}{color_enhance}[base_v]"
+        ]
 
     current_v = "base_v"
     meme_w, meme_h = 720, 540
