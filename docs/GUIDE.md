@@ -1,9 +1,10 @@
 # Guide d'utilisation
 
 ## 1. Préparer
-- **Clé LLM** : choisis un fournisseur et crée une clé auprès de [OpenAI](https://platform.openai.com/api-keys), [Groq](https://console.groq.com/keys), [Google Gemini](https://aistudio.google.com/apikey) ou [DeepSeek](https://platform.deepseek.com/api_keys). Chaque fournisseur possède ses propres quotas et tarifs.
+- **Clé LLM** : choisis un fournisseur et crée une clé auprès de [OpenAI](https://platform.openai.com/api-keys), [Groq](https://console.groq.com/keys), [Mistral AI](https://console.mistral.ai/), [Google Gemini](https://aistudio.google.com/apikey) ou [DeepSeek](https://platform.deepseek.com/api_keys). Chaque fournisseur possède ses propres quotas et tarifs.
 - **Clé Giphy** (optionnelle) : https://developers.giphy.com/ – permet de télécharger des mèmes manquants.
 - Place tes mèmes (`.mp4`, `.gif`) et bruitages (`.mp3`) via le bouton **Ouvrir le dossier des mèmes / SFX**.
+- L'installateur ne contient pas de mèmes, bruitages ou musiques personnels : ajoute les tiens si nécessaire.
 - Chat Twitch : exporte-le en JSON (ex. TwitchDownloader) avec le **même nom** que la VOD (`ma_vod.mp4` → `ma_vod.json`) pour qu'il soit détecté automatiquement.
 
 ## 2. Configurer
@@ -11,7 +12,7 @@
 
 | Réglage | Rôle |
 |---|---|
-| Fournisseur LLM | OpenAI, Groq, Google Gemini ou DeepSeek ; aucun changement automatique de fournisseur. |
+| Fournisseur LLM | OpenAI, Groq, Mistral AI, Google Gemini ou DeepSeek ; aucun changement automatique de fournisseur. |
 | Clé API LLM / Giphy | Utilise la clé du fournisseur choisi. « Mémoriser » les enregistre en clair sur ce PC. Les clés LLM sont séparées par fournisseur. |
 | Modèle LLM | Choisis un modèle proposé ou saisis l'identifiant d'un modèle compatible avec Chat Completions et le mode JSON. La disponibilité et la taille de contexte dépendent du fournisseur. |
 | Whisper | `small` rapide, `medium` équilibré, `large-v3` précis. |

@@ -1,279 +1,56 @@
-# 🚀 BUILD & DEPLOYMENT GUIDE - OnaVideoMaker v1.0.5
+# Build et release Windows — OnaVideoMaker 1.3.0
 
-**Status:** ✅ Code Ready for Production  
-**Next Step:** Build .exe for distribution
+## Préparation
 
----
+- Utiliser Windows, Python 3.11, FFmpeg fonctionnel et Inno Setup 6.
+- Installer les dépendances du projet dans l'environnement Python sélectionné :
+  `python -m pip install -r requirements.txt`.
+- Pour les tests : `python -m pip install pytest httpx`.
+- Vérifier les droits et les licences des composants redistribués, notamment FFmpeg
+  et ses bibliothèques. Le binaire FFmpeg local annonce `--enable-gpl` ; son
+  utilisation et sa redistribution nécessitent une vérification des obligations
+  applicables, y compris les licences et le code source correspondant. Ne pas
+  publier avant cette vérification.
 
-## Phase 1: Pre-Build Checklist
+## Contrôles et build
 
-```bash
-[ ] 1. Verify all code compiles without errors
-[ ] 2. Test critical features (validation, FFmpeg, Whisper)
-[ ] 3. Prepare production .env file
-[ ] 4. Create installer icon (1024x1024)
-[ ] 5. Update version numbers (desktop_app.py line 30)
-[ ] 6. Create changelog for release
+```powershell
+python -m pytest tests\test_llm_providers.py tests\test_render_quality.py tests\test_lol_events.py -q
+.\build.ps1 -OutputDirectory dist-v1.3.0
 ```
 
----
-
-## Phase 2: Build Executable
-
-### Option A: Using build.bat (Recommended)
-
-```bash
-1. Double-click build.bat
-2. Wait for build to complete (~5-10 minutes)
-3. Find OnaVideoMaker.exe in dist\ folder
-```
-
-### Option B: Manual PyInstaller Build
-
-```bash
-# Install PyInstaller
-.buildvenv\Scripts\pip install pyinstaller
-
-# Build with options
-.buildvenv\Scripts\pyinstaller ^
-    --name "OnaVideoMaker" ^
-    --onefile ^
-    --windowed ^
-    --collect-all PySide6 ^
-    --collect-all faster_whisper ^
-    --hidden-import=av ^
-    desktop_app.py
-
-# Output: dist\OnaVideoMaker.exe (~500-800 MB)
-```
-
----
-
-## Phase 3: Pre-Release Testing
-
-```bash
-# Test 1: Run executable
-dist\OnaVideoMaker.exe
-
-# Verify:
-[ ] Application launches without errors
-[ ] GUI displays correctly
-[ ] All controls responsive
-[ ] Error messages appear correctly
-
-# Test 2: Test API validation
-1. Click "Lancer les agents..."
-2. Without API key → Should show validation error
-3. With invalid key → Should show connection error
-
-# Test 3: Test file operations
-1. Try to load non-existent video
-2. Should show user-friendly error
-
-# Test 4: Verify bundled FFmpeg
-1. App should auto-find FFmpeg
-2. No manual installation needed
-```
-
----
-
-## Phase 4: Distribution Package
-
-### Create Release Bundle
-
-```bash
-📦 OnaVideoMaker_v1.0.5_Setup
-├── OnaVideoMaker.exe           (Main executable)
-├── README.md                   (User guide)
-├── QUICK_START.md              (5-minute setup)
-├── requirements.txt            (For source install)
-├── LICENSE                     (MIT)
-├── CHANGELOG.md                (What's new)
-└── assets/
-    ├── memes/                  (10-15 PNG files)
-    └── sfx/                    (5-8 audio files)
-```
-
-### Create QUICK_START.md
-
-```markdown
-# Quick Start - OnaVideoMaker v1.0.5
-
-## Installation
-1. Download OnaVideoMaker.exe
-2. Run installer
-3. App ready to use!
-
-## First Use
-1. Get API key: https://platform.openai.com/api-keys
-2. Launch app
-3. Paste API key
-4. Select video
-5. Click "Lancer les agents"
-6. Wait 10-30 minutes for montage
-
-## Troubleshooting
-See full README.md for detailed guides
-```
-
----
-
-## Phase 5: Release Checklist
-
-```bash
-Before shipping:
-
-Documentation:
-[ ] README.md - up to date
-[ ] Changelog updated
-[ ] Screenshots added
-[ ] Troubleshooting complete
-
-Code:
-[ ] All fixes verified
-[ ] No hardcoded test keys
-[ ] Error messages polished
-[ ] Performance optimized
-
-Distribution:
-[ ] .exe size acceptable (<1 GB)
-[ ] All assets included
-[ ] No secrets in bundle
-[ ] Install time <1 minute
-[ ] Uninstall clean
-
-Testing:
-[ ] Run executable 3+ times
-[ ] Test all major features
-[ ] Verify error handling
-[ ] Check performance
-```
-
----
-
-## Deployment Timeline
-
-```
-Week 1: Build & Testing
-└─ Compile .exe
-└─ Test on 3+ Windows versions
-└─ Fix any issues
-
-Week 2: Release
-└─ Create GitHub release
-└─ Upload installer
-└─ Post announcement
-
-Weeks 3-6: MVP Features
-└─ Implement crossfade transitions
-└─ Quality slider
-└─ Release v1.1
-
-```
-
----
-
-## Expected Build Output
-
-```
-Building OnaVideoMaker v1.0.5
-
-Dependencies bundled:
-✓ PySide6 (Qt framework)
-✓ faster-whisper (AI transcription)
-✓ av (video processing)
-✓ openai (LLM client)
-✓ requests (HTTP)
-✓ numpy (math)
-
-FFmpeg:
-✓ Bundled (bin/ffmpeg.exe)
-✓ Fallback to system FFmpeg
-
-Asset Size:
-- Executable: 400-600 MB
-- With assets: 500-800 MB
-- Compressed (.zip): 150-250 MB
-```
-
----
-
-## Production Environment
-
-### System Requirements
-
-**Minimum:**
-- Windows 7 / 10 / 11
-- 4 GB RAM
-- 2 GB disk space
-- Internet (API calls)
-
-**Recommended:**
-- Windows 10 / 11
-- 8+ GB RAM
-- NVIDIA GPU (optional, for speed)
-- 10 GB free disk
-
-### First Launch
-
-User will see:
-1. API key dialog
-2. Configuration wizard
-3. Ready to use
-
----
-
-## Post-Launch Support
-
-### Logging
-
-```bash
-# Logs location
-%APPDATA%\OnaVideoMaker\logs\
-
-# Should contain:
-- Transcription logs
-- LLM API calls
-- FFmpeg output
-- Performance metrics
-```
-
-### Analytics (Optional)
-
-Track:
-- Number of clips generated
-- Average video length processed
-- Render time by quality
-- Error frequency
-
----
-
-## Next Steps After Release
-
-### v1.1 (2 weeks)
-- [ ] Crossfade transitions
-- [ ] Quality slider
-- [ ] Advanced subtitles
-
-### v2.0 (6 weeks)
-- [ ] YOLOv5 face detection
-- [ ] Ken Burns zoom
-- [ ] Music scoring
-- [ ] Color grading
-
----
-
-<div align="center">
-
-## Ready to Ship! 🚀
-
-**Current Status:** Code Production-Ready  
-**Next:** Run build.bat → Test → Release
-
-**Estimated Time to v1.1 (MVP):** 2 weeks  
-**Estimated Time to v2.0 (Pro):** 6 weeks
-
-**Let's make it happen!**
-
-</div>
-
+Le dossier de sortie doit être nouveau ou ne contenir aucun des éléments produits
+par le build. Le script refuse de remplacer un build existant et ne supprime pas
+les fichiers précédents. Il utilise `.buildvenv` s'il existe, sinon `python` ;
+`-Python` permet de sélectionner un autre interpréteur dans lequel les dépendances
+sont déjà installées. Un environnement dédié évite d'embarquer des paquets sans
+rapport avec l'application.
+
+Le build produit le dossier `OnaVideoMaker`, `OnaVideoMaker-Windows.zip` et
+`OnaVideoMaker-Setup.exe`. Il n'inclut ni mèmes, bruitages, musiques, ni
+descriptions personnelles provenant du dossier `assets`. Les utilisateurs
+ajoutent leurs propres médias après installation.
+
+## Vérification avant publication
+
+1. Inspecter le contenu de l'archive et de l'installateur, y compris les licences.
+2. Installer sur un autre PC Windows, démarrer l'application et vérifier les modes
+   Gaming et Montage normal, le cadrage, l'aperçu et les messages d'erreur.
+3. Traiter une courte VOD avec un vrai fournisseur LLM, écouter et regarder les
+   clips ; tester une fois sans musique et une fois avec une piste autorisée.
+4. Vérifier la détection LoL si elle fait partie de la release, ainsi que la
+   conservation des fichiers utilisateur lors d'une mise à jour et désinstallation.
+5. Vérifier que la version affichée, l'installateur et le tag concordent.
+
+## Publication et retour arrière
+
+Après validation du code et des droits de redistribution, envoyer le tag `v1.3.0`
+sur le commit approuvé. Le workflow GitHub vérifie le tag et les tests, construit
+les deux archives, puis crée une **release en brouillon**. Vérifier le brouillon
+et ses fichiers avant de le publier manuellement.
+
+Conserver l'installateur de la version précédente et sauvegarder les réglages et
+données utilisateur avant toute mise à jour. En cas de problème après publication,
+retirer ou signaler la release concernée et proposer la version précédente après
+avoir vérifié sa compatibilité avec les données existantes. Ce retour arrière
+n'est pas automatisé.

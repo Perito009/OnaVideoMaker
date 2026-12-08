@@ -39,6 +39,25 @@ def test_release_version_is_consistent_across_app_installer_and_build():
     assert not desktop_app._is_newer_version("v1.0.7", desktop_app.APP_VERSION)
 
 
+def test_build_refuses_to_delete_existing_output(tmp_path):
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell unavailable")
+    app_dir = tmp_path / "OnaVideoMaker"
+    app_dir.mkdir()
+    existing = app_dir / "keep.txt"
+    existing.write_text("existing output", encoding="utf-8")
+    script = Path(__file__).parent.parent / "build.ps1"
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-File", str(script),
+         "-OutputDirectory", str(tmp_path)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "Build output already exists" in result.stderr
+    assert existing.read_text(encoding="utf-8") == "existing output"
+
+
 @pytest.fixture(scope="module")
 def qt_app():
     return QApplication.instance() or QApplication([])

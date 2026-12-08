@@ -1,4 +1,7 @@
-﻿
+﻿#ifndef AppSource
+#define AppSource "dist\OnaVideoMaker"
+#endif
+
 [Setup]
 AppName=OnaVideoMaker
 AppVersion=1.3.0
@@ -15,7 +18,7 @@ AppPublisher=OnaVideoMaker
 WizardStyle=modern
 
 [Files]
-Source: "dist\OnaVideoMaker\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\OnaVideoMaker"; Filename: "{app}\OnaVideoMaker.exe"

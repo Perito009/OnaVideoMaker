@@ -15,11 +15,20 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ---
 
-## [1.3.0] - 2026-12-07
+## [1.3.0] - Préparation de la release
 
 ### ✨ Ajoutées
 - Mode gaming avec réglages manuels de la webcam et préservation des actions de jeu.
-- Collecte locale des événements League of Legends avec horodatage via OCR.
+- Suivi local des événements League of Legends et détection visuelle OCR expérimentale.
+- Choix des mèmes et bruitages selon le ton, avec descriptions locales facultatives.
+- Vérification facultative du plan et suppression des effets avant le rendu.
+- Musique de fond locale facultative, atténuée pendant les paroles détectées.
+- Build Windows sans médias personnels et création d'une release GitHub en brouillon.
+
+### ✅ Vérifications
+- Tests automatisés des fournisseurs, modes, plans et rendus audio/vidéo.
+- Avant publication : tester l'installateur avec une VOD et un fournisseur LLM réels,
+  puis vérifier les licences des composants redistribués.
 
 ---
 

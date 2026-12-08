@@ -2,7 +2,7 @@
 
 **Studio de clipping automatisé avec IA pour Twitch** | Analyse VOD & Chat | Détection de moments viraux | Montage 9:16 avec zooms, mèmes et sous-titres
 
-![OnaVideoMaker](https://img.shields.io/badge/Python-3.9+-blue?logo=python&logoColor=white)
+![OnaVideoMaker](https://img.shields.io/badge/Python-3.11-blue?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 Lien de telechargement windows : [Télécharger](https://github.com/Perito009/OnaVideoMaker/releases)
@@ -12,8 +12,8 @@ Lien de telechargement windows : [Télécharger](https://github.com/Perito009/On
 
 ### 🤖 **Multi-Agents IA**
 - **Agent 1** : Analyse VOD & Chat Twitch, détecte moments viraux
-- **Agent 2** : Génération de mèmes (locaux ou web via Giphy)
-- **Agent 3** : Montage automatisé avec zooms, transitions et sous-titres
+- **Agent 2** : plan de montage, sélection de mèmes, bruitages et musique facultative
+- **Rendu FFmpeg** : montage automatisé avec zooms, transitions et sous-titres
 
 ### 🎥 **Format Short-Form Ready**
 - Conversion 9:16 optimisée pour TikTok, Instagram Reels, YouTube Shorts
@@ -58,8 +58,8 @@ par l'IA, une minute précédente est préservée si elle existe.
 ### 🎨 **Montage Professionnel**
 - Sous-titrage automatique via Whisper
 - Insertion de mèmes personnalisés
-- Bruitages et musique de fond
-- Plusieurs modèles de sortie
+- Bruitages et musique de fond locale facultative
+- Vérification facultative du plan et suppression des effets avant le rendu
 
 Les mèmes vidéo et GIF sont animés et répétés pendant leur durée prévue ; les
 images restent affichées pendant toute la durée de l'overlay. Les sous-titres,
@@ -78,7 +78,7 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
 ## 🚀 Installation Rapide
 
 ### Prérequis
-- **Python 3.9+**
+- **Python 3.11** (version utilisée pour les tests Windows et la release)
 - **FFmpeg** (fourni pour Windows, à installer manuellement sur Linux/macOS)
 - **Git**
 
@@ -86,7 +86,7 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
 
 1. **Clonez le dépôt**
    ```bash
-   git clone https://github.com/YourUsername/OnaVideoMaker.git
+   git clone https://github.com/Perito009/OnaVideoMaker.git
    cd OnaVideoMaker
    ```
 
@@ -104,14 +104,7 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
    pip install -r requirements.txt
    ```
 
-4. **Configuration initiale**
-   ```bash
-   # Créez un fichier .env pour vos clés API
-   copy .env.example .env
-   # Ou sur Linux/macOS: cp .env.example .env
-   ```
-
-5. **Lancez l'application**
+4. **Lancez l'application**
    ```bash
    python desktop_app.py
    ```
@@ -120,20 +113,11 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
 
 ## 📋 Configuration
 
-### Fichier `.env`
-```env
-# LLM Providers
-OPENAI_API_KEY=sk-...
-ANTHROPIC_API_KEY=sk-ant-...
-GROQ_API_KEY=gsk_...
-MISTRAL_API_KEY=...
-
-# Giphy (Optionnel — pour les mèmes web)
-GIPHY_API_KEY=dc...
-
-# Paramètres optionnels
-OLLAMA_BASE_URL=http://localhost:11434
-```
+Saisissez vos clés dans l'interface ou définissez les variables d'environnement
+`OPENAI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`,
+`DEEPSEEK_API_KEY` et, facultativement, `GIPHY_API_KEY`. L'application ne charge
+pas automatiquement de fichier `.env`. Si « Mémoriser » est activé, les clés sont
+enregistrées **en clair** dans les réglages locaux Windows.
 
 ### Paramètres Caméra
 Configurables dans l'interface gauche:
@@ -151,11 +135,11 @@ Configurables dans l'interface gauche:
 ### Interface Principale
 
 1. **Choisissez votre fournisseur LLM** (OpenAI, Groq, Mistral AI, Google Gemini ou DeepSeek)
-2. **Entrez vos clés API** (sécurisées, non enregistrées)
+2. **Entrez vos clés API** ; la mémorisation locale est facultative
 3. **Sélectionnez votre modèle** et options de montage
-4. **Téléchargez votre VOD** ou collez une URL Twitch
+4. **Sélectionnez une vidéo locale**, ainsi que le chat JSON facultatif
 5. **Lancez l'analyse** et laissez les agents travailler
-6. **Téléchargez** votre clip monté
+6. **Ouvrez** les clips montés depuis la liste ou le dossier de sortie
 
 ### Mode Desktop (GUI)
 ```bash
@@ -164,8 +148,10 @@ python desktop_app.py
 
 ### Mode CLI
 ```bash
-python main.py --vod input/twitch_vod.mp4 --output output/clip.mp4
+python main.py
 ```
+Le mode CLI recherche une vidéo MP4 dans `input` et écrit les clips dans `output`.
+Il utilise les variables d'environnement `OPENAI_API_KEY` et `GIPHY_API_KEY`.
 
 ---
 
@@ -179,10 +165,10 @@ OnaVideoMaker/
 ├── requirements.txt          # Dépendances Python
 ├── GUIDE_CAMERA_PREVIEW.md   # Guide détaillé caméra
 ├── CHANGELOG_v1.0.4.md       # Historique des versions
-├── .env.example              # Template .env
 ├── assets/
 │   ├── memes/               # Mèmes locaux (PNG/GIF)
-│   └── sfx/                 # Bruitages et musique
+│   ├── sfx/                 # Bruitages
+│   └── music/               # Musique locale facultative
 ├── input/                   # Fichiers d'entrée (VOD, etc.)
 ├── output/                  # Clips montés générés
 ├── docs/                    # Documentation additionnelle
@@ -215,15 +201,9 @@ Modifiez `main.py` pour :
 
 ## 📊 Logs et Débogage
 
-Les logs sont enregistrés dans le dossier `work/`:
-```bash
-work/
-├── logs/                    # Logs d'exécution
-├── temp/                    # Fichiers temporaires
-└── cache/                   # Cache des analyses
-```
-
-Activez le mode debug dans l'interface pour plus de détails.
+Le journal de la dernière exécution de l'interface se trouve dans
+`%APPDATA%\OnaVideoMaker\last_run.log`. Les fichiers de travail et les plans sont
+dans `work`. Ne partagez les journaux qu'après vérification de leur contenu.
 
 ---
 
@@ -242,14 +222,14 @@ brew install ffmpeg
 ```
 
 ### Erreur API LLM
-- Vérifiez votre clé API dans le `.env`
+- Vérifiez la clé API du fournisseur choisi dans l'interface
 - Testez la connexion réseau
-- Consultez les logs dans le dossier `work/`
+- Consultez le journal de la dernière exécution dans `%APPDATA%\OnaVideoMaker\last_run.log`
 
 ### Problème de mèmes
 - Assurez-vous que `assets/memes/` contient des fichiers PNG/GIF
 - Vérifiez votre clé Giphy pour les mèmes web
-- Utilisez le bouton "Réactualiser les mèmes" dans l'interface
+- Vérifiez que le contenu et le ton des fichiers correspondent au clip
 
 ---
 
@@ -263,18 +243,13 @@ Les contributions sont bienvenues! Pour contribuer:
 4. **Poussez** vers la branche (`git push origin feature/NomFonctionnalité`)
 5. **Ouvrez une Pull Request**
 
-Consultez [CONTRIBUTING.md](./docs/CONTRIBUTING.md) pour les normes de code.
+Consultez [CONTRIBUTING.md](./CONTRIBUTING.md) pour les normes de code.
 
 ---
 
 ## 📝 Changelog
 
-Voir [CHANGELOG_v1.0.4.md](./CHANGELOG_v1.0.4.md) pour l'historique complet.
-
-**Dernières mises à jour v1.0.4:**
-- ✨ Prévisualisation caméra en temps réel
-- 🎯 Amélioration détection moments viraux
-- 🐛 Corrections de bugs montage
+Voir [CHANGELOG.md](./CHANGELOG.md) pour l'historique.
 
 ---
 
@@ -286,10 +261,7 @@ Ce projet est licencié sous la licence [MIT](./LICENSE).
 
 ## 💬 Support
 
-- 📧 **Email**: support@onavideomaker.dev
-- 🐛 **Issues**: [GitHub Issues](https://github.com/YourUsername/OnaVideoMaker/issues)
-- 💡 **Discussions**: [GitHub Discussions](https://github.com/YourUsername/OnaVideoMaker/discussions)
-- 🎮 **Discord**: [Rejoignez notre serveur](https://discord.gg/...)
+- 🐛 **Issues**: [GitHub Issues](https://github.com/Perito009/OnaVideoMaker/issues)
 
 ---
 
@@ -315,6 +287,6 @@ Ce projet est licencié sous la licence [MIT](./LICENSE).
 
 **Fait avec ❤️ par Yann Andre Olimbo**
 
-[⭐ Étoile ce projet](https://github.com/YourUsername/OnaVideoMaker) si vous l'aimez!
+[⭐ Étoile ce projet](https://github.com/Perito009/OnaVideoMaker) si vous l'aimez!
 
 </div>
