@@ -308,6 +308,50 @@ def test_sfx_replacement_never_picks_the_same_file():
     assert result["overlays"][0]["sfx_file"] == "b.mp3"
 
 
+def test_serious_clip_drops_humorous_sfx_and_provides_context_to_llm():
+    client = _fake_llm({
+        "clip_tone": "serious",
+        "overlays": [
+            {"time": 1, "duration": 2, "meme_file": "funny_reaction.mp4", "search_meme_query": "",
+             "sfx_file": "A_raucous_crowd_laughing.mp3", "position": "bottom_right"},
+            {"time": 4, "duration": 2, "meme_file": "", "search_meme_query": "",
+             "sfx_file": "cinematic_drone.wav", "position": "top_right"},
+        ],
+    })
+    result = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10, "hook_title": "Un moment tendu",
+         "reason": "Le joueur perd une partie importante."},
+        [{"word": "incroyable", "start": 1, "end": 2}],
+        {"available_memes": ["123456.mp4"],
+         "available_sfx": ["A_raucous_crowd_laughing.mp3", "cinematic_drone.wav"]},
+        llm_client=client,
+    )
+
+    assert result["overlays"][0]["sfx_file"] == ""
+    assert result["overlays"][0]["meme_file"] == ""
+    assert result["overlays"][1]["sfx_file"] == "cinematic_drone.wav"
+    messages = client.chat.completions.create.call_args.kwargs["messages"]
+    user_payload = json.loads(messages[1]["content"])
+    assert user_payload["clip_reason"] == "Le joueur perd une partie importante."
+    assert "serious" in messages[0]["content"]
+    assert "zéro overlay" in messages[0]["content"]
+
+
+def test_funny_clip_keeps_matching_laughter_sfx():
+    result = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10, "hook_title": "La blague du clip"},
+        [],
+        {"available_memes": [], "available_sfx": ["crowd_laughing.mp3"]},
+        llm_client=_fake_llm({
+            "clip_tone": "funny",
+            "overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "",
+                          "sfx_file": "crowd_laughing.mp3", "position": "bottom_right"}],
+        }),
+    )
+
+    assert result["overlays"][0]["sfx_file"] == "crowd_laughing.mp3"
+
+
 def _fake_segments():
     word = MagicMock(word=" salut ", start=0.123, end=0.456)
     return [MagicMock(words=[word]), MagicMock(words=None)]
