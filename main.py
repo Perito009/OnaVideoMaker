@@ -37,8 +37,10 @@ WORK_DIR = BASE_DIR / "work"
 OUTPUT_DIR = BASE_DIR / "output"
 MEMES_DIR = BASE_DIR / "assets" / "memes"
 SFX_DIR = BASE_DIR / "assets" / "sfx"
+MUSIC_DIR = BASE_DIR / "assets" / "music"
+ASSET_DESCRIPTIONS_PATH = BASE_DIR / "assets" / "descriptions.json"
 
-for d in [INPUT_DIR, WORK_DIR, OUTPUT_DIR, MEMES_DIR, SFX_DIR]:
+for d in [INPUT_DIR, WORK_DIR, OUTPUT_DIR, MEMES_DIR, SFX_DIR, MUSIC_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 # Premier lancement de la version installée : copie les assets fournis avec l'application
@@ -187,6 +189,19 @@ def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tu
             mapped.append((offset + overlap_start - cut_start, offset + overlap_end - cut_start))
         offset += cut_end - cut_start
     return mapped
+
+
+def _speech_intervals(words: list[dict]) -> list[tuple[float, float]]:
+    intervals = []
+    for word in sorted(words, key=lambda item: item["start"]):
+        start, end = float(word["start"]), float(word["end"])
+        if end <= start:
+            continue
+        if intervals and start <= intervals[-1][1] + 0.25:
+            intervals[-1] = (intervals[-1][0], max(end, intervals[-1][1]))
+        else:
+            intervals.append((start, end))
+    return intervals
 
 
 FACE_MODEL = RESOURCE_DIR / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
@@ -775,12 +790,12 @@ Règles strictes :
 - Zooms : ajoute des entrées dans "zoom_events" (max 1 zoom toutes les 6 secondes).
 - Crossfades : indique les coupures à adoucir dans "crossfades" (durée: 0.2-0.5s). Elles produisent des fondus au noir et audio sans raccourcir la timeline.
 - Ton avant tout : classe le clip en "serious", "funny" ou "neutral" d'après son titre, sa raison et sa transcription. N'utilise jamais viral_score seul pour décider du ton.
-- Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne réutilise PAS le même mème ou SFX pour plusieurs clips - utilise des fichiers différents.
-  1. Choisis un mème uniquement s'il correspond au moment et au ton. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo, cherche un mème précis avec "search_meme_query" ou n'ajoute pas d'overlay.
+- Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. Privilégie la pertinence au contexte et au ton avant la diversité. Si plusieurs choix conviennent aussi bien, préfère ceux qui ne figurent pas dans "used_assets" ou "used_search_queries" ; sinon, tu peux réutiliser un choix pertinent.
+  1. Choisis un mème uniquement s'il correspond au moment et au ton. Consulte "asset_descriptions" si disponible. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo, cherche un mème précis avec "search_meme_query" ou n'ajoute pas d'overlay.
   2. Pour une scène sérieuse, dramatique ou émouvante, n'ajoute aucune blague, réaction comique, rire ni bruitage humoristique. Un mème sobre et pertinent est facultatif; sinon, laisse le mème et le son vides.
   3. Pour une scène drôle, choisis une réaction humoristique adaptée; un rire ou un autre SFX comique est facultatif et doit réellement renforcer la blague.
-  4. Utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). Les noms de fichiers sont la seule description du son disponible; si aucun ne convient au ton, laisse "sfx_file" vide. Ne traite pas un SFX comme une musique de fond.
-  5. Si AUCUN fichier local ne correspond, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" pour télécharger un mème adapté. La requête doit refléter précisément CE clip et ne jamais figurer dans "used_search_queries".
+  4. Utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). Utilise les descriptions fournies, sinon les noms de fichiers; si aucun ne convient au ton, laisse "sfx_file" vide. Ne traite pas un SFX comme une musique de fond.
+  5. Si AUCUN fichier local ne correspond, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" pour télécharger un mème adapté. La requête doit refléter précisément CE clip.
   6. Les positions autorisées sont : "bottom_right", "top_right", "bottom_left" - VARIE les positions aussi.
 
 Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
@@ -820,10 +835,28 @@ def get_available_assets() -> dict[str, list[str]]:
     return {"available_memes": memes, "available_sfx": sfx}
 
 
-FALLBACK_MEME_QUERIES = (
-    "shocked cat", "crying jordan", "explosion", "surprised pikachu", "mind blown", "facepalm",
-    "this is fine", "money rain", "deal with it", "slow clap", "awkward look", "nailed it",
-)
+def load_asset_descriptions(path: Path) -> dict[str, dict[str, dict[str, str]]]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Impossible de lire les descriptions de médias {path} : {exc}") from exc
+    if not isinstance(data, dict) or set(data) - {"memes", "sfx", "music"}:
+        raise ValueError(f"Descriptions de médias invalides dans {path} : utiliser les sections memes, sfx et music.")
+    for kind, entries in data.items():
+        if not isinstance(entries, dict):
+            raise ValueError(f"Descriptions de médias invalides dans {path} : {kind} doit être un objet.")
+        for name, metadata in entries.items():
+            if (
+                not isinstance(name, str) or not name or Path(name).name != name
+                or not isinstance(metadata, dict) or set(metadata) - {"description", "tone"}
+                or not isinstance(metadata.get("description", ""), str)
+                or metadata.get("tone", "neutral") not in ("serious", "funny", "neutral")
+            ):
+                raise ValueError(f"Description de média invalide pour {name!r} dans {path}.")
+    return data
+
 
 _HUMOROUS_ASSET_WORDS = frozenset({
     "laug", "laugh", "laughs", "laughing", "laughter", "humor", "humorous",
@@ -913,8 +946,6 @@ def fetch_meme_from_web(query: str) -> str | None:
 
 def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
                 llm_client: OpenAI | None = None, model_name: str | None = None) -> dict:
-    import random
-
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
@@ -929,30 +960,14 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         if w["end"] >= start_t and w["start"] <= end_t
     ]
 
-    # Filtre les assets déjà utilisés pour forcer la diversification
-    available_assets = dict(assets)
-    if used_assets:
-        available_assets["available_memes"] = [m for m in assets.get("available_memes", [])
-                                              if m not in used_assets.get("memes", [])]
-        available_assets["available_sfx"] = [s for s in assets.get("available_sfx", [])
-                                            if s not in used_assets.get("sfx", [])]
+    descriptions = load_asset_descriptions(ASSET_DESCRIPTIONS_PATH)
+    descriptions = {
+        kind: {name: details for name, details in descriptions.get(kind, {}).items()
+               if name in assets.get(f"available_{kind}", [])}
+        for kind in ("memes", "sfx", "music")
+    }
 
-        # Si aucun asset inutilise n'est disponible, utiliser tous (cycle)
-        if not available_assets["available_memes"]:
-            available_assets["available_memes"] = assets.get("available_memes", [])
-        if not available_assets["available_sfx"]:
-            available_assets["available_sfx"] = assets.get("available_sfx", [])
-
-        if available_assets["available_memes"]:
-            print(f"[Diversification] Memes disponibles: {available_assets['available_memes']}")
-        if available_assets["available_sfx"]:
-            print(f"[Diversification] SFX disponibles: {available_assets['available_sfx']}")
-
-    # Generer le plan avec une graine aleatoire pour plus de variete
-    random.seed()  # Reinitialiser seed
-    for key in ("available_memes", "available_sfx"):
-        available_assets[key] = random.sample(available_assets.get(key, []), len(available_assets.get(key, [])))
-
+    music_enabled = "available_music" in assets
     user_content = json.dumps(
         {
             "clip_duration_sec": duration,
@@ -960,9 +975,13 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             "clip_reason": clip_info.get("reason", ""),
             "viral_score": clip_info.get("viral_score", 7.0),
             "words": relative_words,
-            "assets": available_assets,
+            "assets": assets,
+            "asset_descriptions": descriptions,
+            "used_assets": {
+                "memes": sorted(used_assets.get("memes", set())) if used_assets else [],
+                "sfx": sorted(used_assets.get("sfx", set())) if used_assets else [],
+            },
             "used_search_queries": sorted(used_assets.get("queries", set())) if used_assets else [],
-            "IMPORTANT": "PRIORITE: Choisir des MEMES et SFX DIFFERENTS de ceux deja utilises. Chaque clip doit avoir ses propres assets pour plus de variete et d'interet. Ne reprends JAMAIS une requete de used_search_queries.",
         },
         ensure_ascii=False,
     )
@@ -973,7 +992,11 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         temperature=0.7,  # Augmente temperature pour plus de variete
         response_format={"type": "json_object"},
         messages=[
-            {"role": "system", "content": AGENT_2_SYSTEM_PROMPT},
+            {"role": "system", "content": AGENT_2_SYSTEM_PROMPT + (
+                '\nLa musique de fond est facultative. Ajoute au JSON "music_file" avec un nom exact '
+                'de "available_music" adapté au ton et au contexte, ou "" si aucun ne convient. '
+                'Utilise les descriptions lorsqu’elles existent.' if music_enabled else ""
+            )},
             {"role": "user", "content": user_content},
         ],
     )
@@ -984,7 +1007,21 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     plan.setdefault("overlays", [])
     plan.setdefault("clip_tone", "neutral")
 
-    # POST-PROCESSING: Forcer la diversite si l'IA a reuse les memes
+    music = plan.get("music_file", "")
+    if not music_enabled:
+        plan.pop("music_file", None)
+    elif not isinstance(music, str) or music not in assets["available_music"]:
+        if music:
+            print(f"[Musique] Choix non disponible ignoré : {music}")
+        else:
+            print("[Musique] Aucune musique adaptée proposée pour ce clip.")
+        plan["music_file"] = ""
+    else:
+        music_tone = descriptions["music"].get(music, {}).get("tone", _asset_tone(music))
+        if plan["clip_tone"] in ("serious", "funny") and music_tone != plan["clip_tone"]:
+            print(f"[Musique] Ton incompatible ou non identifiable : {music}")
+            plan["music_file"] = ""
+
     if used_assets is not None:
         used_assets.setdefault("queries", set())
     for overlay in plan.get("overlays", []):
@@ -994,10 +1031,11 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
 
         if plan["clip_tone"] in ("serious", "funny"):
             meme_candidate = meme or query
+            meme_tone = descriptions["memes"].get(meme, {}).get("tone", _asset_tone(meme_candidate))
             if (
                 meme_candidate
-                and _asset_tone(meme_candidate) in ("serious", "funny")
-                and _asset_tone(meme_candidate) != plan["clip_tone"]
+                and meme_tone in ("serious", "funny")
+                and meme_tone != plan["clip_tone"]
             ):
                 print(f"[Ton] Meme incompatible ignoré ({plan['clip_tone']}) : {meme_candidate}")
                 overlay["meme_file"] = ""
@@ -1005,48 +1043,14 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
                 meme = ""
                 query = ""
 
-        if plan["clip_tone"] in ("serious", "funny") and sfx and _asset_tone(sfx) != plan["clip_tone"]:
+        sfx_tone = descriptions["sfx"].get(sfx, {}).get("tone", _asset_tone(sfx))
+        if plan["clip_tone"] in ("serious", "funny") and sfx and sfx_tone != plan["clip_tone"]:
             print(f"[Ton] SFX incompatible ou non identifiable ignoré ({plan['clip_tone']}) : {sfx}")
             overlay["sfx_file"] = ""
             sfx = ""
 
-        # Une recherche web deja faite (ou le meme web deja utilise) ramenerait le meme GIF : on change
         if not meme and query and used_assets is not None:
-            query_key = query.lower()
-            if query_key in used_assets["queries"] or _web_meme_name(query) in used_assets.get("memes", set()):
-                unused_local = [m for m in assets.get("available_memes", []) if m not in used_assets.get("memes", set())]
-                if unused_local:
-                    chosen = random.choice(unused_local)
-                    print(f"[Diversification] Requete web '{query}' deja utilisee -> {chosen}")
-                    overlay["meme_file"] = chosen
-                    overlay["search_meme_query"] = ""
-                else:
-                    fresh = [q for q in FALLBACK_MEME_QUERIES
-                             if q not in used_assets["queries"] and _web_meme_name(q) not in used_assets.get("memes", set())]
-                    chosen = random.choice(fresh or FALLBACK_MEME_QUERIES)
-                    print(f"[Diversification] Requete web '{query}' deja utilisee -> '{chosen}'")
-                    overlay["search_meme_query"] = chosen
-                    query = chosen
-            if overlay.get("search_meme_query"):
-                used_assets["queries"].add(query.lower())
-        # Si meme a deja ete utilise, choisir un autre
-        if meme and used_assets and meme in used_assets.get("memes", set()):
-            alternatives = [m for m in available_assets.get("available_memes", assets.get("available_memes", []))
-                            if m != meme]
-            if alternatives:
-                chosen = random.choice(alternatives)
-                print(f"[Diversification] Remplacement {meme} -> {chosen}")
-                overlay["meme_file"] = chosen
-                overlay["search_meme_query"] = ""
-
-        # Si SFX a deja ete utilise, choisir un autre
-        if sfx and used_assets and sfx in used_assets.get("sfx", set()):
-            alternatives = [s for s in available_assets.get("available_sfx", assets.get("available_sfx", []))
-                            if s != sfx]
-            if alternatives:
-                chosen = random.choice(alternatives)
-                print(f"[Diversification] Remplacement SFX {sfx} -> {chosen}")
-                overlay["sfx_file"] = chosen
+            used_assets["queries"].add(query.lower())
 
     return plan
 
@@ -1331,6 +1335,18 @@ def render_clip_with_ffmpeg(
     inputs = ["-i", str(merged_raw)]
     input_idx = 1
 
+    music_idx = None
+    music_name = plan.get("music_file", "")
+    if music_name:
+        if not isinstance(music_name, str) or Path(music_name).name != music_name:
+            raise ValueError("Nom de fichier de musique invalide.")
+        music_path = MUSIC_DIR / music_name
+        if not music_path.is_file():
+            raise ValueError(f"Musique introuvable : {music_name}")
+        inputs.extend(["-stream_loop", "-1", "-t", f"{expected_duration:.3f}", "-i", str(music_path)])
+        music_idx = input_idx
+        input_idx += 1
+
     valid_overlays = []
     for ov in plan.get("overlays", []):
         overlay_time = float(ov.get("time", 0.0))
@@ -1482,10 +1498,26 @@ def render_clip_with_ffmpeg(
             )
             sfx_streams.append(f"[{s_delayed}]")
 
+    if music_idx is not None:
+        speech = _speech_intervals(mapped_words)
+        if speech:
+            active = "+".join(f"between(t,{start:.3f},{end:.3f})" for start, end in speech)
+            music_volume = f"volume='if(gt({active},0),0.08,0.2)':eval=frame"
+        else:
+            music_volume = "volume=0.2"
+        filter_parts.append(
+            f"[{music_idx}:a]atrim=duration={expected_duration:.3f},"
+            f"asetpts=PTS-STARTPTS,{music_volume}[music]"
+        )
+        sfx_streams.append("[music]")
+
     if sfx_streams:
         # Une seule entrée (voix seule) : pas de mixage, le filtre se branche directement sur le flux
-        mix = (f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration=first:normalize=0,"
+        mix_duration = "longest" if music_idx is not None else "first"
+        mix = (f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration={mix_duration}:normalize=0,"
                if len(sfx_streams) > 1 else sfx_streams[0])
+        if music_idx is not None:
+            mix += f"atrim=duration={expected_duration:.3f},"
         # loudnorm (EBU R128) vise le niveau des plateformes ; il sort en 192 kHz, d'où aresample
         filter_parts.append(
             f"{mix}loudnorm=I={TARGET_LUFS}:TP={TARGET_TRUE_PEAK}:LRA=11,"

@@ -116,6 +116,87 @@ def test_subtitles_map_only_words_in_kept_segments(tmp_path):
     assert "0:00:02.00" in path.read_text(encoding="utf-8")
 
 
+def test_speech_ducking_intervals_follow_cuts():
+    cuts = [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
+    mapped = [
+        {"start": start, "end": end}
+        for word_start, word_end in [(0.8, 1.2), (2, 2.5), (3.1, 3.4)]
+        for start, end in pipeline._map_interval_to_cuts(word_start, word_end, cuts)
+    ]
+    intervals = pipeline._speech_intervals(mapped)
+    assert len(intervals) == 1
+    assert intervals[0] == pytest.approx((0.8, 1.4))
+
+
+def test_real_background_music_is_ducked_during_transcribed_speech(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "source.mp4"
+    music = tmp_path / "music"
+    music.mkdir()
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=5",
+        "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000", "-t", "2.4",
+        "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+        "-t", "0.5", str(music / "serious.wav"),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MUSIC_DIR", music)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "output.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "clip", "start_time": 0, "end_time": 2.4},
+        {"cuts_to_keep": [{"start": 0, "end": 2.4}], "music_file": "serious.wav"},
+        [{"word": "bonjour", "start": 0.1, "end": 1.0}], output, mode="normal",
+    )
+    assert pipeline.get_video_duration(output) == pytest.approx(2.4, abs=0.15)
+    samples = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(output), "-ac", "1", "-ar", "48000",
+         "-f", "f32le", "-"], check=True, stdout=subprocess.PIPE,
+    ).stdout
+    audio = np.frombuffer(samples, dtype="<f4")
+    def relative_music(start):
+        segment = audio[int(start * 48000):int((start + 0.5) * 48000)]
+        spectrum = np.abs(np.fft.rfft(segment))
+        return spectrum[500] / spectrum[110]
+    assert relative_music(0.3) < relative_music(1.3) * 0.6
+
+
+def test_real_background_music_works_with_video_without_audio(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "source.mp4"
+    music = tmp_path / "music"
+    music.mkdir()
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=5",
+        "-t", "1", "-c:v", "libx264", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=1000",
+        "-t", "0.2", str(music / "serious.wav"),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MUSIC_DIR", music)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "output.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "clip", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}], "music_file": "serious.wav"},
+        [], output, mode="normal",
+    )
+    with av.open(str(output)) as container:
+        assert container.streams.audio
+        assert container.duration / av.time_base == pytest.approx(1, abs=0.15)
+
+
 def test_real_transition_fades_at_cut_without_shortening(tmp_path, monkeypatch):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:

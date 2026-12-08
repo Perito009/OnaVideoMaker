@@ -25,6 +25,12 @@
 
 ![Traitement](img/02-traitement.png)
 
+Pour examiner chaque plan avant son rendu, active **Vérifier chaque plan avant le rendu**.
+La fenêtre présente les coupes, la transcription source et les effets prévus ; décoche
+individuellement les mèmes, sons ou la musique à retirer, puis continue le rendu. Annuler ferme le
+montage en cours. Cet aperçu ne lit pas la vidéo et ne permet pas de modifier les coupes
+ni les sous-titres.
+
 ## 4. Récupérer les clips
 Double-clique un clip dans la liste pour le lire, ou ouvre le dossier de sortie. Fichiers : `<vod>_<clip>_<titre>.mp4`.
 
@@ -34,3 +40,37 @@ Double-clique un clip dans la liste pour le lire, ou ouvre le dossier de sortie.
 - La transcription et les données du chat sont transmises au fournisseur LLM choisi.
 - Teste d'abord avec `small` sur une VOD courte.
 - Les clips sont en 1080×1920 : relis-les avant de publier.
+
+## Décrire les mèmes et bruitages
+
+Facultativement, crée `descriptions.json` dans le dossier `assets` ouvert depuis l'application.
+Les noms doivent correspondre exactement aux fichiers dans `memes`, `sfx` ou `music` :
+
+```json
+{
+  "memes": {
+    "reaction.mp4": {"description": "Un joueur surpris", "tone": "funny"}
+  },
+  "sfx": {
+    "ambiance.mp3": {"description": "Tension discrète", "tone": "serious"}
+  },
+  "music": {
+    "piste.mp3": {"description": "Musique calme et tendue", "tone": "serious"}
+  }
+}
+```
+
+Les tons acceptés sont `serious`, `funny` et `neutral`. La description et le ton sont
+facultatifs. Le fichier est envoyé au LLM pour les médias disponibles ; n'y mets pas
+d'informations confidentielles. Sans fichier, le comportement existant est conservé.
+Un JSON ou un ton invalide interrompt le montage avec un message d'erreur.
+
+## Musique de fond locale
+
+Ajoute tes fichiers audio dans le dossier `assets/music` puis active **Ajouter une musique
+de fond locale**. L'option est désactivée par défaut. L'IA choisit une piste selon le
+contexte et les descriptions ; si aucune ne convient, le clip reste sans musique.
+Le logiciel répète la piste si nécessaire et baisse son volume aux moments des paroles
+détectées par Whisper. Cette atténuation dépend donc de la transcription et ne garantit
+pas de détecter toutes les voix. Écoute le résultat avant publication et utilise
+uniquement des pistes dont tu possèdes les droits nécessaires.

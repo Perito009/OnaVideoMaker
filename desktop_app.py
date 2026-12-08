@@ -415,6 +415,73 @@ class CameraPreviewDialog(QDialog):
         self.canvas.setPixmap(pixmap)
 
 
+class PlanPreviewDialog(QDialog):
+    def __init__(self, title: str, plan: dict, transcript: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Vérifier le plan de montage")
+        self.resize(600, 500)
+        self.plan = plan
+        layout = QVBoxLayout(self)
+        heading = QLabel(title)
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        cuts = ", ".join(f"{cut.get('start', '?')}–{cut.get('end', '?')} s"
+                         for cut in plan.get("cuts_to_keep", []))
+        summary = QLabel(f"Ton : {plan.get('clip_tone', 'neutral')} | Segments conservés : {cuts or 'aucun'}")
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        layout.addWidget(QLabel("Transcription source (les sous-titres suivent les coupes) :"))
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(transcript)
+        layout.addWidget(text)
+
+        overlays_box = QGroupBox("Mèmes et bruitages")
+        overlays_layout = QVBoxLayout(overlays_box)
+        self.choices = []
+        for overlay in plan.get("overlays", []):
+            name = overlay.get("meme_file") or overlay.get("search_meme_query")
+            sound = overlay.get("sfx_file")
+            meme_check = QCheckBox(f"{overlay.get('time', 0)} s — Mème : {name}") if name else None
+            sfx_check = QCheckBox(f"{overlay.get('time', 0)} s — Son : {sound}") if sound else None
+            for check in (meme_check, sfx_check):
+                if check:
+                    check.setChecked(True)
+                    overlays_layout.addWidget(check)
+            self.choices.append((meme_check, sfx_check))
+        self.music_check = None
+        if plan.get("music_file"):
+            self.music_check = QCheckBox(f"Musique : {plan['music_file']}")
+            self.music_check.setChecked(True)
+            overlays_layout.addWidget(self.music_check)
+        if not self.choices:
+            overlays_layout.addWidget(QLabel("Aucun mème ou bruitage prévu."))
+        layout.addWidget(overlays_box)
+        buttons = QHBoxLayout()
+        cancel = QPushButton("Annuler le montage")
+        cancel.clicked.connect(self.reject)
+        confirm = QPushButton("Continuer le rendu")
+        confirm.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        layout.addLayout(buttons)
+
+    def selected_plan(self) -> dict:
+        plan = dict(self.plan)
+        plan["overlays"] = []
+        for overlay, (meme_check, sfx_check) in zip(self.plan.get("overlays", []), self.choices):
+            selected = dict(overlay)
+            if meme_check and not meme_check.isChecked():
+                selected["meme_file"] = ""
+                selected["search_meme_query"] = ""
+            if sfx_check and not sfx_check.isChecked():
+                selected["sfx_file"] = ""
+            plan["overlays"].append(selected)
+        if self.music_check and not self.music_check.isChecked():
+            plan["music_file"] = ""
+        return plan
+
+
 class Worker(QObject):
     log = Signal(str)
     progress = Signal(int)
@@ -422,15 +489,34 @@ class Worker(QObject):
     finished = Signal(bool, str)
     cam_detected = Signal(dict)
     low_potential = Signal(str)
+    plan_preview = Signal(str, dict, str)
 
     def __init__(self, video: Path, chat: Path | None, cfg: dict):
         super().__init__()
         self.video, self.chat, self.cfg = video, chat, cfg
         self._cancel = False
         self._low_potential_ack = threading.Event()
+        self._preview_ack = threading.Event()
+        self._preview_plan = None
 
     def cancel(self) -> None:
         self._cancel = True
+        self._preview_ack.set()
+
+    def submit_preview(self, plan: dict | None) -> None:
+        self._preview_plan = plan
+        self._preview_ack.set()
+
+    def _review_plan(self, title: str, plan: dict, transcript: str) -> dict:
+        self._preview_plan = None
+        self._preview_ack.clear()
+        self._check()
+        self.plan_preview.emit(title, plan, transcript)
+        self._preview_ack.wait()
+        self._check()
+        if self._preview_plan is None:
+            raise Cancelled()
+        return self._preview_plan
 
     def acknowledge_low_potential(self) -> None:
         self._low_potential_ack.set()
@@ -563,14 +649,29 @@ class Worker(QObject):
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
                 title = clip.get("hook_title", clip_id)
                 self.log.emit(f"[{i + 1}/{len(clips)}] Préparation du plan de montage : {clip_id} — {title}")
+                assets = pipeline.get_available_assets()
+                if cfg.get("background_music", False):
+                    assets["available_music"] = sorted(
+                        file.name for file in pipeline.MUSIC_DIR.iterdir()
+                        if file.is_file() and not file.name.startswith(".")
+                        and file.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+                    )
+                    if not assets["available_music"]:
+                        raise ValueError(f"Aucune musique disponible dans {pipeline.MUSIC_DIR}.")
                 plan = pipeline.run_agent_2(
-                    clip, words, pipeline.get_available_assets(),
+                    clip, words, assets,
                     used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
                 )
                 if gaming and (clip.get("action_start_time") is not None or clip.get("protected_game_event")):
                     plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
                     plan["crossfades"] = []
+                if cfg.get("preview_plan", False):
+                    transcript = " ".join(
+                        word["word"].strip() for word in words
+                        if word["end"] >= clip["start_time"] and word["start"] <= clip["end_time"]
+                    )
+                    plan = self._review_plan(title, plan, transcript)
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
@@ -701,6 +802,15 @@ class MainWindow(QMainWindow):
         self.mode.addItem("Montage normal (sans webcam)", "normal")
         self.mode.setCurrentIndex(1 if self.settings.get("mode") == "normal" else 0)
         mode_form.addRow("Mode", self.mode)
+        self.preview_plan = QCheckBox("Vérifier chaque plan avant le rendu")
+        self.preview_plan.setChecked(bool(self.settings.get("preview_plan", False)))
+        self.preview_plan.setToolTip("Affiche les coupes et la transcription, puis permet de désactiver les mèmes et sons.")
+        mode_form.addRow("", self.preview_plan)
+        self.background_music = QCheckBox("Ajouter une musique de fond locale")
+        self.background_music.setChecked(bool(self.settings.get("background_music", False)))
+        self.background_music.setToolTip(
+            "La musique doit se trouver dans assets/music. Utilise uniquement des fichiers que tu as le droit de diffuser.")
+        mode_form.addRow("", self.background_music)
 
         cam_box = QGroupBox("Webcam")
         self.cam_box = cam_box
@@ -1197,6 +1307,8 @@ class MainWindow(QMainWindow):
 
         cfg = {
             "mode": self.mode.currentData(),
+            "preview_plan": self.preview_plan.isChecked(),
+            "background_music": self.background_music.isChecked(),
             "lol_events_path": self.lol_events_edit.text().strip() if self.mode.currentData() == "gaming" else "",
             "lol_video_start": self.lol_video_start.value(),
             "lol_visual": self.lol_visual.isChecked(),
@@ -1238,6 +1350,7 @@ class MainWindow(QMainWindow):
         self.worker.progress.connect(self._update_progress)
         self.worker.clip_done.connect(self._add_result)
         self.worker.low_potential.connect(self._show_low_potential_warning)
+        self.worker.plan_preview.connect(self._show_plan_preview)
         self.worker.finished.connect(self._finished)
         self.thread.start()
 
@@ -1258,6 +1371,17 @@ class MainWindow(QMainWindow):
         finally:
             if self.worker:
                 self.worker.acknowledge_low_potential()
+
+    def _show_plan_preview(self, title: str, plan: dict, transcript: str) -> None:
+        worker = self.worker
+        selected = None
+        try:
+            dialog = PlanPreviewDialog(title, plan, transcript, self)
+            if dialog.exec() == QDialog.Accepted:
+                selected = dialog.selected_plan()
+        finally:
+            if worker:
+                worker.submit_preview(selected)
 
     def _cancel(self) -> None:
         if self.worker:

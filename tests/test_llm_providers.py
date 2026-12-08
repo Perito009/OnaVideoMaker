@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -251,7 +252,7 @@ def _fake_llm(plan):
     return client
 
 
-def test_repeated_meme_search_query_is_replaced_by_another_meme():
+def test_repeated_meme_search_keeps_llm_choice_instead_of_random_replacement():
     plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "",
                           "search_meme_query": "confused travolta", "sfx_file": "", "position": "bottom_right"}]}
     clip = {"start_time": 0, "end_time": 10}
@@ -263,12 +264,12 @@ def test_repeated_meme_search_query_is_replaced_by_another_meme():
 
     second = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
                                   used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
-    assert second["overlays"][0]["search_meme_query"] not in ("", "confused travolta")
+    assert second["overlays"][0]["search_meme_query"] == "confused travolta"
 
     third = pipeline.run_agent_2(clip, [], {"available_memes": ["local.mp4"], "available_sfx": []},
                                  used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
-    assert third["overlays"][0]["meme_file"] == "local.mp4"
-    assert third["overlays"][0]["search_meme_query"] == ""
+    assert third["overlays"][0]["meme_file"] == ""
+    assert third["overlays"][0]["search_meme_query"] == "confused travolta"
 
 
 def test_cut_ending_on_clip_end_survives_float_rounding():
@@ -298,14 +299,24 @@ def test_giphy_download_uses_the_mp4_file_not_the_page_url(tmp_path, monkeypatch
     assert urls[-1] == "https://media.giphy.com/clip.mp4"
 
 
-def test_sfx_replacement_never_picks_the_same_file():
-    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "",
-                          "sfx_file": "a.mp3", "position": "bottom_right"}]}
-    used = {"memes": set(), "sfx": {"a.mp3"}, "queries": set()}
-    result = pipeline.run_agent_2({"start_time": 0, "end_time": 10}, [],
-                                  {"available_memes": [], "available_sfx": ["a.mp3", "b.mp3"]},
-                                  used_assets=used, llm_client=_fake_llm(plan))
-    assert result["overlays"][0]["sfx_file"] == "b.mp3"
+def test_repeated_assets_remain_available_and_are_not_replaced_at_random():
+    plan = {"clip_tone": "serious", "overlays": [
+        {"time": 1, "duration": 2, "meme_file": "sad_reaction.mp4", "search_meme_query": "",
+         "sfx_file": "dramatic.mp3", "position": "bottom_right"}]}
+    used = {"memes": {"sad_reaction.mp4"}, "sfx": {"dramatic.mp3"}, "queries": set()}
+    client = _fake_llm(plan)
+    result = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10}, [],
+        {"available_memes": ["sad_reaction.mp4", "funny_reaction.mp4"],
+         "available_sfx": ["dramatic.mp3", "funny_laugh.mp3"]},
+        used_assets=used, llm_client=client,
+    )
+    assert result["overlays"][0]["meme_file"] == "sad_reaction.mp4"
+    assert result["overlays"][0]["sfx_file"] == "dramatic.mp3"
+    payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
+    assert set(payload["assets"]["available_memes"]) == {"sad_reaction.mp4", "funny_reaction.mp4"}
+    assert set(payload["assets"]["available_sfx"]) == {"dramatic.mp3", "funny_laugh.mp3"}
+    assert payload["used_assets"] == {"memes": ["sad_reaction.mp4"], "sfx": ["dramatic.mp3"]}
 
 
 def test_serious_clip_drops_humorous_sfx_and_provides_context_to_llm():
@@ -350,6 +361,169 @@ def test_funny_clip_keeps_matching_laughter_sfx():
     )
 
     assert result["overlays"][0]["sfx_file"] == "crowd_laughing.mp3"
+
+
+def test_asset_descriptions_are_sent_to_llm_and_override_opaque_filenames(tmp_path, monkeypatch):
+    descriptions = tmp_path / "descriptions.json"
+    descriptions.write_text(json.dumps({
+        "memes": {"123.mp4": {"description": "Un joueur triste", "tone": "serious"}},
+        "sfx": {"track.mp3": {"description": "Musique tendue", "tone": "serious"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(pipeline, "ASSET_DESCRIPTIONS_PATH", descriptions)
+    client = _fake_llm({"clip_tone": "serious", "overlays": [
+        {"meme_file": "123.mp4", "sfx_file": "track.mp3"}]})
+    result = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10}, [],
+        {"available_memes": ["123.mp4"], "available_sfx": ["track.mp3"]},
+        llm_client=client,
+    )
+    assert result["overlays"][0]["sfx_file"] == "track.mp3"
+    payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
+    assert payload["asset_descriptions"]["memes"]["123.mp4"]["description"] == "Un joueur triste"
+
+
+def test_invalid_asset_descriptions_are_reported(tmp_path, monkeypatch):
+    descriptions = tmp_path / "descriptions.json"
+    descriptions.write_text('{"sfx": {"track.mp3": {"tone": "unknown"}}}', encoding="utf-8")
+    monkeypatch.setattr(pipeline, "ASSET_DESCRIPTIONS_PATH", descriptions)
+    with pytest.raises(ValueError, match="Description de média invalide"):
+        pipeline.run_agent_2(
+            {"start_time": 0, "end_time": 10}, [],
+            {"available_memes": [], "available_sfx": []}, llm_client=_fake_llm({}),
+        )
+
+
+def test_plan_preview_disables_selected_effects_without_mutating_original(qt_app):
+    plan = {"music_file": "music.mp3", "cuts_to_keep": [{"start": 0.0, "end": 10.0}], "overlays": [
+        {"time": 1, "meme_file": "meme.mp4", "search_meme_query": "", "sfx_file": "laugh.mp3"},
+        {"time": 4, "meme_file": "", "search_meme_query": "surprised cat", "sfx_file": "boom.mp3"},
+    ]}
+    dialog = desktop_app.PlanPreviewDialog("Clip", plan, "Bonjour")
+    dialog.choices[0][0].setChecked(False)
+    dialog.choices[1][1].setChecked(False)
+    dialog.music_check.setChecked(False)
+    selected = dialog.selected_plan()
+    assert selected["overlays"][0]["meme_file"] == ""
+    assert selected["overlays"][0]["sfx_file"] == "laugh.mp3"
+    assert selected["overlays"][1]["search_meme_query"] == "surprised cat"
+    assert selected["overlays"][1]["sfx_file"] == ""
+    assert selected["music_file"] == ""
+    assert plan["overlays"][0]["meme_file"] == "meme.mp4"
+    assert plan["music_file"] == "music.mp3"
+    dialog.close()
+
+
+def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [
+        {"word": "bonjour", "start": 0, "end": 0.5}])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [
+        {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "hook_title": "Test", "viral_score": 8}])
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {"available_memes": [], "available_sfx": []})
+    monkeypatch.setattr(pipeline, "MUSIC_DIR", tmp_path)
+    (tmp_path / "serious.mp3").touch()
+    def create_plan(clip, words, assets, **kwargs):
+        assert assets["available_music"] == ["serious.mp3"]
+        return {
+            "cuts_to_keep": [{"start": 0, "end": 1}], "music_file": "serious.mp3",
+            "overlays": [{"time": 0, "meme_file": "meme.mp4", "sfx_file": "sound.mp3"}],
+        }
+    monkeypatch.setattr(pipeline, "run_agent_2", create_plan)
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "mode": "normal", "preview_plan": True, "background_music": True,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    def review(title, plan, transcript):
+        assert transcript == "bonjour"
+        dialog = desktop_app.PlanPreviewDialog(title, plan, transcript)
+        dialog.choices[0][0].setChecked(False)
+        worker.submit_preview(dialog.selected_plan())
+        dialog.close()
+    worker.plan_preview.connect(review)
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert rendered[0][2]["overlays"][0]["meme_file"] == ""
+    assert rendered[0][2]["music_file"] == "serious.mp3"
+    saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
+    assert saved["overlays"][0]["meme_file"] == ""
+
+
+def test_cancelling_plan_preview_stops_the_worker(tmp_path):
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {})
+    worker.plan_preview.connect(lambda title, plan, transcript: worker.submit_preview(None))
+    with pytest.raises(desktop_app.Cancelled):
+        worker._review_plan("Clip", {}, "")
+
+
+def test_preview_coordinates_worker_thread_and_dialog(window, tmp_path, monkeypatch):
+    class PreviewWorker(desktop_app.Worker):
+        def run(self):
+            try:
+                self.result = self._review_plan("Clip", {
+                    "cuts_to_keep": [{"start": 0, "end": 1}],
+                    "overlays": [{"time": 0, "meme_file": "meme.mp4"}],
+                }, "bonjour")
+            finally:
+                self.finished.emit(True, "Terminé")
+
+    def accept_without_meme(dialog):
+        dialog.choices[0][0].setChecked(False)
+        return desktop_app.QDialog.Accepted
+
+    monkeypatch.setattr(desktop_app.PlanPreviewDialog, "exec", accept_without_meme)
+    thread = QThread()
+    worker = PreviewWorker(tmp_path / "video.mp4", None, {})
+    worker.moveToThread(thread)
+    window.worker = worker
+    thread.started.connect(worker.run)
+    worker.plan_preview.connect(window._show_plan_preview)
+    worker.finished.connect(thread.quit)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while thread.isRunning() and time.monotonic() < deadline:
+            QTest.qWait(20)
+        assert not thread.isRunning()
+        assert worker.result["overlays"][0]["meme_file"] == ""
+    finally:
+        worker.cancel()
+        thread.quit()
+        thread.wait(5000)
+        window.worker = None
+
+
+def test_new_options_are_disabled_by_default(window):
+    assert not window.preview_plan.isChecked()
+    assert not window.background_music.isChecked()
+
+
+def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypatch):
+    descriptions = tmp_path / "descriptions.json"
+    descriptions.write_text(json.dumps({
+        "music": {"track.mp3": {"description": "Suspense discret", "tone": "serious"}}
+    }), encoding="utf-8")
+    monkeypatch.setattr(pipeline, "ASSET_DESCRIPTIONS_PATH", descriptions)
+    clip = {"start_time": 0, "end_time": 10}
+    assets = {"available_memes": [], "available_sfx": [], "available_music": ["track.mp3"]}
+    plan = {"clip_tone": "serious", "music_file": "track.mp3"}
+    result = pipeline.run_agent_2(clip, [], assets, llm_client=_fake_llm(plan))
+    assert result["music_file"] == "track.mp3"
+    result = pipeline.run_agent_2(clip, [], assets, llm_client=_fake_llm({**plan, "clip_tone": "funny"}))
+    assert result["music_file"] == ""
+    result = pipeline.run_agent_2(clip, [], assets, llm_client=_fake_llm({**plan, "music_file": "../track.mp3"}))
+    assert result["music_file"] == ""
+    result = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
+                                  llm_client=_fake_llm(plan))
+    assert "music_file" not in result
 
 
 def _fake_segments():
