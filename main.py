@@ -774,14 +774,18 @@ Règles strictes :
 - Jump cuts : liste les intervalles à conserver dans "cuts_to_keep". Élimine les silences > 0.7s. Si aucun silence notable n'est présent, garde [{"start": 0.0, "end": durée_totale}].
 - Zooms : ajoute des entrées dans "zoom_events" (max 1 zoom toutes les 6 secondes).
 - Crossfades : indique les coupures à adoucir dans "crossfades" (durée: 0.2-0.5s). Elles produisent des fondus au noir et audio sans raccourcir la timeline.
-- Overlays (Mèmes & SFX) : Maximum 1 à 2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne réutilise PAS le même mème ou SFX pour plusieurs clips - utilise des fichiers différents.
-  1. Cherche D'ABORD un fichier pertinent dans "available_memes". Si tu en trouves un, mets son nom exact dans "meme_file" et laisse "search_meme_query" vide ("").
-  2. Si AUCUN fichier local ne correspond à la blague ou réaction, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" (ex: "shocked cat", "crying jordan", "explosion") pour le télécharger automatiquement sur Internet. La requête doit refléter la blague ou la réaction précise de CE clip, ne jamais être générique, et ne jamais figurer dans "used_search_queries".
-  3. Pour le bruitage, utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). ALTERNE entre les différents SFX disponibles.
-  4. Les positions autorisées sont : "bottom_right", "top_right", "bottom_left" - VARIE les positions aussi.
+- Ton avant tout : classe le clip en "serious", "funny" ou "neutral" d'après son titre, sa raison et sa transcription. N'utilise jamais viral_score seul pour décider du ton.
+- Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. DIVERSIFICATION OBLIGATOIRE : Ne réutilise PAS le même mème ou SFX pour plusieurs clips - utilise des fichiers différents.
+  1. Choisis un mème uniquement s'il correspond au moment et au ton. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo, cherche un mème précis avec "search_meme_query" ou n'ajoute pas d'overlay.
+  2. Pour une scène sérieuse, dramatique ou émouvante, n'ajoute aucune blague, réaction comique, rire ni bruitage humoristique. Un mème sobre et pertinent est facultatif; sinon, laisse le mème et le son vides.
+  3. Pour une scène drôle, choisis une réaction humoristique adaptée; un rire ou un autre SFX comique est facultatif et doit réellement renforcer la blague.
+  4. Utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). Les noms de fichiers sont la seule description du son disponible; si aucun ne convient au ton, laisse "sfx_file" vide. Ne traite pas un SFX comme une musique de fond.
+  5. Si AUCUN fichier local ne correspond, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" pour télécharger un mème adapté. La requête doit refléter précisément CE clip et ne jamais figurer dans "used_search_queries".
+  6. Les positions autorisées sont : "bottom_right", "top_right", "bottom_left" - VARIE les positions aussi.
 
 Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
 {
+  "clip_tone": "serious|funny|neutral",
   "cuts_to_keep": [{"start": 0.0, "end": 15.0}],
   "zoom_events": [{"start": 2.0, "end": 4.0, "scale": 1.15, "target": "facecam"}],
   "crossfades": [{"at_cut": 0, "duration": 0.3}],
@@ -820,6 +824,24 @@ FALLBACK_MEME_QUERIES = (
     "shocked cat", "crying jordan", "explosion", "surprised pikachu", "mind blown", "facepalm",
     "this is fine", "money rain", "deal with it", "slow clap", "awkward look", "nailed it",
 )
+
+_HUMOROUS_ASSET_WORDS = frozenset({
+    "laug", "laugh", "laughs", "laughing", "laughter", "humor", "humorous",
+    "comedy", "comic", "funny", "joke", "jokes", "vine", "boom",
+})
+_SERIOUS_ASSET_WORDS = frozenset({
+    "serious", "dramatic", "drama", "suspense", "tense", "cinematic",
+    "emotional", "sad", "somber", "ambient", "ambience", "heartbeat",
+})
+
+
+def _asset_tone(filename: str) -> str:
+    words = set(re.findall(r"[a-z0-9]+", filename.lower()))
+    if words & _HUMOROUS_ASSET_WORDS:
+        return "funny"
+    if words & _SERIOUS_ASSET_WORDS:
+        return "serious"
+    return "unknown"
 
 
 def _web_meme_name(query: str) -> str:
@@ -935,6 +957,7 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         {
             "clip_duration_sec": duration,
             "hook_title": clip_info.get("hook_title", ""),
+            "clip_reason": clip_info.get("reason", ""),
             "viral_score": clip_info.get("viral_score", 7.0),
             "words": relative_words,
             "assets": available_assets,
@@ -959,6 +982,7 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     plan.setdefault("zoom_events", [])
     plan.setdefault("crossfades", [])
     plan.setdefault("overlays", [])
+    plan.setdefault("clip_tone", "neutral")
 
     # POST-PROCESSING: Forcer la diversite si l'IA a reuse les memes
     if used_assets is not None:
@@ -967,6 +991,24 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         meme = overlay.get("meme_file", "").strip()
         sfx = overlay.get("sfx_file", "").strip()
         query = overlay.get("search_meme_query", "").strip()
+
+        if plan["clip_tone"] in ("serious", "funny"):
+            meme_candidate = meme or query
+            if (
+                meme_candidate
+                and _asset_tone(meme_candidate) in ("serious", "funny")
+                and _asset_tone(meme_candidate) != plan["clip_tone"]
+            ):
+                print(f"[Ton] Meme incompatible ignoré ({plan['clip_tone']}) : {meme_candidate}")
+                overlay["meme_file"] = ""
+                overlay["search_meme_query"] = ""
+                meme = ""
+                query = ""
+
+        if plan["clip_tone"] in ("serious", "funny") and sfx and _asset_tone(sfx) != plan["clip_tone"]:
+            print(f"[Ton] SFX incompatible ou non identifiable ignoré ({plan['clip_tone']}) : {sfx}")
+            overlay["sfx_file"] = ""
+            sfx = ""
 
         # Une recherche web deja faite (ou le meme web deja utilise) ramenerait le meme GIF : on change
         if not meme and query and used_assets is not None:
