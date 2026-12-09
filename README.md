@@ -261,7 +261,7 @@ Voir [CHANGELOG.md](./CHANGELOG.md) pour l'historique.
 
 ## 📄 License
 
-Ce projet est licencié sous la licence [MIT](./LICENSE).
+Ce projet est licencié sous la licence [MIT](./LICENSE). L'application embarque FFmpeg (GPL v3) et d'autres composants tiers : voir [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ---
 

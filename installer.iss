@@ -19,6 +19,8 @@ WizardStyle=modern
 
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\OnaVideoMaker"; Filename: "{app}\OnaVideoMaker.exe"

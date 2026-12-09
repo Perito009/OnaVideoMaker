@@ -98,6 +98,8 @@ foreach ($relative in $allowedAssets) {
     }
 }
 
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "THIRD_PARTY_NOTICES.md") -Destination $appDir
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "LICENSE") -Destination $appDir
 Compress-Archive -Path (Join-Path $appDir "*") -DestinationPath $archive
 
 & $iscc "/O$output" "/DAppSource=$appDir" installer.iss

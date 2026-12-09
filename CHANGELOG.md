@@ -18,7 +18,7 @@ Toutes les modifications notables sont documentées dans ce fichier.
 ## [1.4.0] - Préparation de la release
 
 ### ✨ Ajouté
-- Styles visuels optionnels (étalonnage, effets, stabilisation, sous-titres animés) : liste « Style visuel », désactivée par défaut. Voir `ENHANCEMENTS_GUIDE.md`.
+- Mentions de licences tierces (`THIRD_PARTY_NOTICES.md`, FFmpeg GPL v3) incluses dans l'installateur et le zip.- Styles visuels optionnels (étalonnage, effets, stabilisation, sous-titres animés) : liste « Style visuel », désactivée par défaut. Voir `ENHANCEMENTS_GUIDE.md`.
 - Bibliothèque de mèmes et de musiques : import de fichiers sans connaître les dossiers, choix automatique ou manuel.
 - Éditeur visuel façon logiciel de montage : aperçu vidéo, timeline, mèmes déplaçables à la souris et redimensionnables dans le temps. La transcription n'y apparaît plus ; les sous-titres restent dans les vidéos finales.
 - Option « Sans mèmes » conservée et prioritaire sur le choix manuel.
