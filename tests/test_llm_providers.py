@@ -299,6 +299,56 @@ def test_cut_ending_on_clip_end_survives_float_rounding():
         pipeline.validate_cut_times([{"start": 30.68, "end": 38.5}], clip_duration)
 
 
+def test_small_ai_overshoot_of_a_cut_is_clamped_but_large_one_is_rejected():
+    assert pipeline._clamp_cut_overshoot([{"start": 10, "end": 30.23}], 30.2) == [{"start": 10, "end": 30.2}]
+    far = [{"start": 10, "end": 31.0}]
+    assert pipeline._clamp_cut_overshoot(far, 30.2) == far
+    with pytest.raises(ValueError):
+        pipeline.validate_cut_times(far, 30.2)
+
+
+def test_disable_sfx_removes_meme_sounds_from_the_ai_plan():
+    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "x",
+                          "sfx_file": "boom.mp3", "position": "bottom_right"}]}
+    result = pipeline.run_agent_2({"start_time": 0, "end_time": 10}, [], {"available_memes": [], "available_sfx": ["boom.mp3"]},
+                                  llm_client=_fake_llm(plan), disable_sfx=True)
+    assert result["overlays"][0]["sfx_file"] == ""
+
+
+def test_invisible_memes_are_pruned_but_visible_ones_and_sounds_stay(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "ok.png").touch()
+    plan = {"cuts_to_keep": [{"start": 0, "end": 5}], "overlays": [
+        {"time": 1, "duration": 1, "meme_file": "ok.png", "sfx_file": "a.mp3"},
+        {"time": 1, "duration": 1, "meme_file": "missing.png", "sfx_file": "b.mp3"},
+        {"time": 8, "duration": 1, "meme_file": "ok.png"},
+        {"time": 4.9, "duration": 2, "meme_file": "ok.png"},
+        {"time": 2, "duration": 1, "meme_file": "", "sfx_file": "solo.mp3"},
+    ]}
+    assert pipeline.prune_invisible_overlays(plan, 5) == 3
+    assert [(o["meme_file"], o["sfx_file"]) for o in plan["overlays"]] == [
+        ("ok.png", "a.mp3"), ("", "solo.mp3")]
+
+
+def test_dialog_adds_chosen_meme_sound_at_playhead(qt_app, tmp_path, monkeypatch):
+    sfx = tmp_path / "sfx"
+    sfx.mkdir()
+    (sfx / "boom.wav").touch()
+    monkeypatch.setattr(pipeline, "SFX_DIR", sfx)
+    dialog = desktop_app.PlanPreviewDialog(
+        "Clip", {"cuts_to_keep": [{"start": 2, "end": 6}], "overlays": []}, "")
+    dialog._add_sound()
+    sound = dialog.sound_placements[0]
+    sound.sound.setCurrentIndex(sound.sound.findData("boom.wav"))
+    sound.time.setValue(1.0)
+    added = dialog.selected_plan()["overlays"]
+    assert added == [{"time": 3.0, "timeline_time": 1.0, "duration": 0.5, "position": "bottom_right",
+                      "meme_file": "", "search_meme_query": "", "sfx_file": "boom.wav"}]
+    muted = desktop_app.PlanPreviewDialog(
+        "Clip", {"cuts_to_keep": [{"start": 0, "end": 4}], "overlays": []}, "", sfx_enabled=False)
+    assert not hasattr(muted, "sounds_layout")
+
+
 def test_giphy_download_uses_the_mp4_file_not_the_page_url(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
@@ -715,6 +765,8 @@ def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkey
         {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "hook_title": "Test", "viral_score": 8}])
     monkeypatch.setattr(pipeline, "get_available_assets", lambda: {"available_memes": [], "available_sfx": []})
     monkeypatch.setattr(pipeline, "MUSIC_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "meme.mp4").touch()
     (tmp_path / "serious.mp3").touch()
     def create_plan(clip, words, assets, **kwargs):
         assert assets["available_music"] == ["serious.mp3"]
@@ -756,6 +808,8 @@ def test_worker_meme_option_applies_to_preview_and_render(tmp_path, monkeypatch,
     monkeypatch.setattr(desktop_app, "create_client", lambda *args: client)
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "local.mp4").touch()
     monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
     monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
@@ -784,7 +838,8 @@ def test_worker_meme_option_applies_to_preview_and_render(tmp_path, monkeypatch,
     saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
     for plan in (previews[0], saved, rendered[0][2]):
         assert plan["overlays"][0]["meme_file"] == ("" if disable_memes else "local.mp4")
-        assert plan["overlays"][1]["search_meme_query"] == ("" if disable_memes else "surprised cat")
+        assert disable_memes or plan["overlays"][1]["search_meme_query"] == "surprised cat"
+        assert len(plan["overlays"]) == (1 if disable_memes else 2)
         assert plan["overlays"][0]["sfx_file"] == "sound.mp3"
     messages = client.chat.completions.create.call_args.kwargs["messages"]
     payload = json.loads(messages[1]["content"])
@@ -890,6 +945,8 @@ def test_worker_applies_chosen_media_before_review_and_render(tmp_path, monkeypa
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "MUSIC_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "allowed.gif").touch()
     (tmp_path / "track.mp3").touch()
     monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
@@ -900,7 +957,7 @@ def test_worker_applies_chosen_media_before_review_and_render(tmp_path, monkeypa
         "available_memes": ["allowed.gif", "excluded.gif"], "available_sfx": []})
     def create_plan(clip, words, assets, **kwargs):
         assert assets["available_memes"] == ["allowed.gif"]
-        return {"music_file": "", "overlays": [
+        return {"music_file": "", "cuts_to_keep": [{"start": 0, "end": 1}], "overlays": [
             {"meme_file": "excluded.gif"}, {"meme_file": "allowed.gif"}]}
     monkeypatch.setattr(pipeline, "run_agent_2", create_plan)
     rendered = []
@@ -923,7 +980,7 @@ def test_worker_applies_chosen_media_before_review_and_render(tmp_path, monkeypa
     for plan in (previews[0], rendered[0][2],
                  json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))):
         assert plan["music_file"] == "track.mp3"
-        assert [overlay["meme_file"] for overlay in plan["overlays"]] == ["", "allowed.gif"]
+        assert [overlay["meme_file"] for overlay in plan["overlays"]] == ["allowed.gif"]
 
 
 def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypatch):

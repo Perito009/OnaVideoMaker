@@ -47,6 +47,7 @@ LOG_FILE = SETTINGS_FILE.with_name("last_run.log")
 RENDER_START_PERCENT = 40
 MEME_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".mkv", ".webm"}
 MUSIC_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+SFX_EXTENSIONS = MUSIC_EXTENSIONS
 
 # Thème sombre « studio » : fond #0b1020, cartes #131a2e, accent indigo → violet
 STYLESHEET = """
@@ -819,8 +820,56 @@ class MemeTimeline(QWidget):
         self.resizing = False
 
 
+class SoundPlacement(QGroupBox):
+    """Un son de mème choisi par l'utilisateur, placé sur la timeline du clip final."""
+
+    def __init__(self, total: float, parent=None):
+        super().__init__("Son de mème", parent)
+        self.total = total
+        form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        self.sound = QComboBox()
+        self.sound.setAccessibleName("Son de mème")
+        _fill_sound_combo(self.sound)
+        form.addRow("Son", self.sound)
+        add = QPushButton("Importer un son…")
+        add.clicked.connect(lambda: _import_sound(self, self.sound))
+        form.addRow("", add)
+        self.time = QDoubleSpinBox()
+        self.time.setRange(0, max(0.0, total - 0.3))
+        self.time.setDecimals(2)
+        self.time.setSingleStep(0.5)
+        self.time.setSuffix(" s")
+        form.addRow("Moment dans le clip final", self.time)
+
+    def overlay(self, cuts: list[dict]) -> dict | None:
+        name = self.sound.currentData()
+        if not name:
+            return None
+        if not (pipeline.SFX_DIR / name).is_file():
+            raise ValueError("Choisis un son disponible ou importe-en un.")
+        time = min(self.time.value(), max(0.0, self.total - 0.3))
+        _, source_time = _preview_source_time(cuts, time)
+        return {"time": source_time, "timeline_time": time, "duration": 0.5, "position": "bottom_right",
+                "meme_file": "", "search_meme_query": "", "sfx_file": name}
+
+
+def _fill_sound_combo(combo: QComboBox, selected: str = "") -> None:
+    combo.clear()
+    combo.addItem("Aucun son", "")
+    for name in _media_files(pipeline.SFX_DIR, SFX_EXTENSIONS):
+        combo.addItem(name, name)
+    combo.setCurrentIndex(max(0, combo.findData(selected)))
+
+
+def _import_sound(parent: QWidget, combo: QComboBox) -> None:
+    names = _import_media(parent, pipeline.SFX_DIR, SFX_EXTENSIONS, "Importer un son de mème")
+    if names:
+        _fill_sound_combo(combo, names[0])
+
+
 class MemePlacement(QGroupBox):
-    def __init__(self, cuts: list[dict], parent=None):
+    def __init__(self, cuts: list[dict], parent=None, *, sfx_enabled: bool = True):
         super().__init__("Mème personnel", parent)
         self.cuts = cuts
         self.position_xy = None
@@ -833,6 +882,15 @@ class MemePlacement(QGroupBox):
         add = QPushButton("Importer un mème…")
         add.clicked.connect(self._import)
         form.addRow("", add)
+        self.sound = None
+        if sfx_enabled:
+            self.sound = QComboBox()
+            self.sound.setAccessibleName("Son du mème")
+            _fill_sound_combo(self.sound)
+            form.addRow("Son du mème", self.sound)
+            add_sound = QPushButton("Importer un son…")
+            add_sound.clicked.connect(lambda: _import_sound(self, self.sound))
+            form.addRow("", add_sound)
         self.time = QDoubleSpinBox()
         self.time.setRange(0, sum(float(c["end"]) - float(c["start"]) for c in cuts))
         self.time.setDecimals(2)
@@ -883,7 +941,7 @@ class MemePlacement(QGroupBox):
         _, source_time = _preview_source_time(self.cuts, time)
         result = {"time": source_time, "timeline_time": time, "duration": duration,
                   "position": self.position.currentData(), "meme_file": name,
-                  "search_meme_query": "", "sfx_file": ""}
+                  "search_meme_query": "", "sfx_file": self.sound.currentData() or "" if self.sound else ""}
         if self.position_xy is not None:
             result["position_xy"] = dict(self.position_xy)
         return result
@@ -891,10 +949,13 @@ class MemePlacement(QGroupBox):
 
 class PlanPreviewDialog(QDialog):
     def __init__(self, title: str, plan: dict, transcript: str, parent=None, *, manual_memes: bool = False,
-                 source_video: Path | None = None, clip: dict | None = None, cfg: dict | None = None):
+                 source_video: Path | None = None, clip: dict | None = None, cfg: dict | None = None,
+                 sfx_enabled: bool = True):
         super().__init__(parent)
         self.setWindowTitle("Studio de montage — vérifier le clip")
         self.resize(1100, 780)
+        self.sfx_enabled = sfx_enabled
+        self.sound_placements = []
         self.plan = plan
         self.manual_memes = manual_memes
         self.cuts = plan.get("cuts_to_keep", [])
@@ -982,6 +1043,18 @@ class PlanPreviewDialog(QDialog):
         side.addWidget(overlays_box)
         self.placements = []
         self.removed_placements = []
+        if sfx_enabled:
+            sound_box = QGroupBox("Sons de mèmes")
+            sound_layout = QVBoxLayout(sound_box)
+            sound_hint = QLabel("Ajoute un son à un moment précis, indépendamment des mèmes.")
+            sound_hint.setWordWrap(True)
+            sound_layout.addWidget(sound_hint)
+            self.sounds_layout = QVBoxLayout()
+            sound_layout.addLayout(self.sounds_layout)
+            add_sound = QPushButton("Ajouter un son de mème")
+            add_sound.clicked.connect(self._add_sound)
+            sound_layout.addWidget(add_sound)
+            side.addWidget(sound_box)
         if manual_memes:
             manual_box = QGroupBox("Tes mèmes pour ce clip")
             manual_layout = QVBoxLayout(manual_box)
@@ -1040,11 +1113,29 @@ class PlanPreviewDialog(QDialog):
         buttons.addWidget(confirm)
         layout.addLayout(buttons)
 
+    def _add_sound(self) -> None:
+        if self.duration < 0.5:
+            QMessageBox.warning(self, APP_NAME, "Le clip est trop court pour ajouter un son.")
+            return
+        sound = SoundPlacement(self.duration, self)
+        sound.time.setValue(min(self.playhead, max(0.0, self.duration - 0.5)))
+        remove = QPushButton("Retirer ce son")
+
+        def _remove() -> None:
+            self.sound_placements.remove(sound)
+            self.sounds_layout.removeWidget(sound)
+            sound.hide()
+
+        remove.clicked.connect(_remove)
+        sound.layout().addRow("", remove)
+        self.sounds_layout.addWidget(sound)
+        self.sound_placements.append(sound)
+
     def _add_placement(self) -> None:
         if self.duration < 0.3:
             QMessageBox.warning(self, APP_NAME, "Le clip est trop court pour ajouter un mème.")
             return
-        placement = MemePlacement(self.cuts, self)
+        placement = MemePlacement(self.cuts, self, sfx_enabled=self.sfx_enabled)
         placement.time.setValue(min(self.playhead, max(0.0, self.duration - 0.3)))
         placement.duration.setValue(min(2.0, self.duration - placement.time.value()))
         remove = QPushButton("Retirer ce mème")
@@ -1255,6 +1346,8 @@ class PlanPreviewDialog(QDialog):
         try:
             for placement in self.placements:
                 placement.overlay()
+            for sound in self.sound_placements:
+                sound.overlay(self.cuts)
         except ValueError as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
             return
@@ -1287,6 +1380,7 @@ class PlanPreviewDialog(QDialog):
             plan["music_file"] = ""
         plan["overlays"].extend(moved_memes)
         plan["overlays"].extend(placement.overlay() for placement in self.placements)
+        plan["overlays"].extend(item for item in (s.overlay(self.cuts) for s in self.sound_placements) if item)
         return plan
 
     def done(self, result: int) -> None:
@@ -1481,11 +1575,13 @@ class Worker(QObject):
                     if chosen_music and chosen_music not in assets["available_music"]:
                         raise ValueError(f"Musique choisie introuvable : {chosen_music}")
                 manual_memes = cfg.get("manual_memes", False) and not cfg.get("disable_memes", False)
+                disable_sfx = bool(cfg.get("disable_sfx", False))
                 plan = pipeline.run_agent_2(
                     clip, words, assets,
                     used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
                     **({"disable_memes": True} if cfg.get("disable_memes", False) or manual_memes else {}),
+                    **({"disable_sfx": True} if disable_sfx else {}),
                 )
                 if selected_memes is not None:
                     for overlay in plan.get("overlays", []):
@@ -1497,6 +1593,9 @@ class Worker(QObject):
                 if gaming and (clip.get("action_start_time") is not None or clip.get("protected_game_event")):
                     plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
                     plan["crossfades"] = []
+                removed = pipeline.prune_invisible_overlays(plan, float(clip["end_time"]) - float(clip["start_time"]))
+                if removed:
+                    self.log.emit(f"{removed} mème(s) invisible(s) au rendu retiré(s) du plan.")
                 if cfg.get("preview_plan", False) or manual_memes:
                     self._preview_clip = dict(clip)
                     if manual_memes:
@@ -1661,6 +1760,10 @@ class MainWindow(QMainWindow):
         self.disable_memes.setChecked(bool(self.settings.get("disable_memes", False)))
         self.disable_memes.setToolTip("Désactive les mèmes locaux et les recherches en ligne, sans désactiver les bruitages.")
         mode_form.addRow("", self.disable_memes)
+        self.disable_sfx = QCheckBox("Sans sons de mèmes")
+        self.disable_sfx.setChecked(bool(self.settings.get("disable_sfx", False)))
+        self.disable_sfx.setToolTip("Aucun bruitage n'est ajouté ; la voix et la musique de fond ne changent pas.")
+        mode_form.addRow("", self.disable_sfx)
         self.manual_memes = QCheckBox("Choisir et placer mes mèmes pour chaque clip")
         self.manual_memes.setChecked(bool(self.settings.get("manual_memes", False)))
         self.manual_memes.setToolTip(
@@ -2284,6 +2387,7 @@ class MainWindow(QMainWindow):
             "enhancement": self.enhancement.currentData() or "",
             "preview_plan": self.preview_plan.isChecked(),
             "disable_memes": self.disable_memes.isChecked(),
+            "disable_sfx": self.disable_sfx.isChecked(),
             "manual_memes": self.manual_memes.isChecked(),
             "background_music": self.background_music.isChecked(),
             "selected_memes": self.selected_memes,
@@ -2366,6 +2470,7 @@ class MainWindow(QMainWindow):
             manual_memes = bool(worker and worker.cfg.get("manual_memes") and not worker.cfg.get("disable_memes"))
             dialog = PlanPreviewDialog(
                 title, plan, transcript, self, manual_memes=manual_memes,
+                sfx_enabled=not (worker and worker.cfg.get("disable_sfx")),
                 source_video=worker.video if worker else None,
                 clip=worker._preview_clip if worker else None, cfg=worker.cfg if worker else None,
             )

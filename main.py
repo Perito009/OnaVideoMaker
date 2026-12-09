@@ -175,6 +175,22 @@ def validate_clip_times(clip: dict, video_duration: float) -> None:
     _validate_time_range(clip, "start_time", "end_time", video_duration, "Sélection du clip")
 
 
+def _clamp_cut_overshoot(cuts, duration: float, tolerance: float = 0.5):
+    """Ramène à la durée du clip une fin de coupe qui la dépasse de moins de `tolerance` s (arrondi de l'IA)."""
+    if not isinstance(cuts, list):
+        return cuts
+    fixed = []
+    for cut in cuts:
+        try:
+            start, end = float(cut["start"]), float(cut["end"])
+        except (KeyError, TypeError, ValueError):
+            return cuts
+        if duration < end <= duration + tolerance and start < duration:
+            cut = {**cut, "end": duration}
+        fixed.append(cut)
+    return fixed
+
+
 def validate_cut_times(cuts: list[dict] | None, clip_duration: float) -> float:
     if not isinstance(cuts, list) or not cuts:
         raise ValueError("Plan de découpe invalide : aucun segment à conserver.")
@@ -196,6 +212,36 @@ def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tu
             mapped.append((offset + overlap_start - cut_start, offset + overlap_end - cut_start))
         offset += cut_end - cut_start
     return mapped
+
+
+def prune_invisible_overlays(plan: dict, clip_duration: float) -> int:
+    """Retire du plan les mèmes qui n'apparaîtraient pas dans le rendu (et leur bruitage associé) ; un bruitage seul est conservé."""
+    cuts = plan.get("cuts_to_keep") or [{"start": 0.0, "end": clip_duration}]
+    kept, removed = [], 0
+    for overlay in plan.get("overlays", []):
+        meme = str(overlay.get("meme_file") or "").strip()
+        query = str(overlay.get("search_meme_query") or "").strip()
+        if meme or query:
+            visible = bool(meme) and (MEMES_DIR / meme).is_file() or (not meme and bool(query))
+            if visible and "timeline_time" not in overlay:
+                try:
+                    start = float(overlay.get("time", 0.0))
+                    length = max(0.3, float(overlay.get("duration", 2.0)))
+                    mapped = _map_interval_to_cuts(start, start + length, cuts)
+                    inside = any(float(c["start"]) <= start < float(c["end"]) for c in cuts)
+                    visible = inside and bool(mapped) and mapped[0][1] - mapped[0][0] >= 0.2
+                except (TypeError, ValueError):
+                    visible = False
+            if not visible:
+                print(f"[Overlay] Mème retiré (invisible au rendu) : {meme or query}")
+                overlay["meme_file"] = ""
+                overlay["search_meme_query"] = ""
+                overlay["sfx_file"] = ""
+                removed += 1
+        if overlay.get("meme_file") or overlay.get("search_meme_query") or overlay.get("sfx_file"):
+            kept.append(overlay)
+    plan["overlays"] = kept
+    return removed
 
 
 def _speech_intervals(words: list[dict]) -> list[tuple[float, float]]:
@@ -926,13 +972,15 @@ def fetch_meme_from_web(query: str) -> str | None:
 
 def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
                 llm_client: OpenAI | None = None, model_name: str | None = None,
-                *, disable_memes: bool = False) -> dict:
+                *, disable_memes: bool = False, disable_sfx: bool = False) -> dict:
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
 
     if disable_memes:
         assets = {**assets, "available_memes": []}
+    if disable_sfx:
+        assets = {**assets, "available_sfx": []}
 
     relative_words = [
         {
@@ -982,13 +1030,16 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
                 'Utilise les descriptions lorsqu’elles existent.' if music_enabled else ""
             ) + (
                 '\nLes mèmes sont désactivés : laisse toujours "meme_file" et '
-                '"search_meme_query" vides. Les bruitages restent autorisés.' if disable_memes else ""
+                '"search_meme_query" vides. Les bruitages restent autorisés.' if disable_memes and not disable_sfx else ""
+                            ) + (
+                                '\nLes sons de mèmes sont désactivés : laisse toujours "sfx_file" vide.' if disable_sfx else ""
             )},
             {"role": "user", "content": user_content},
         ],
     )
     plan = json.loads(response.choices[0].message.content)
     plan.setdefault("cuts_to_keep", [{"start": 0.0, "end": duration}])
+    plan["cuts_to_keep"] = _clamp_cut_overshoot(plan["cuts_to_keep"], duration)
     plan.setdefault("zoom_events", [])
     plan.setdefault("crossfades", [])
     plan.setdefault("overlays", [])
@@ -1015,6 +1066,8 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         if disable_memes:
             overlay["meme_file"] = ""
             overlay["search_meme_query"] = ""
+        if disable_sfx:
+            overlay["sfx_file"] = ""
         meme = overlay.get("meme_file", "").strip()
         sfx = overlay.get("sfx_file", "").strip()
         query = overlay.get("search_meme_query", "").strip()

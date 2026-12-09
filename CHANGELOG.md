@@ -22,8 +22,11 @@ Toutes les modifications notables sont documentées dans ce fichier.
 - Bibliothèque de mèmes et de musiques : import de fichiers sans connaître les dossiers, choix automatique ou manuel.
 - Éditeur visuel façon logiciel de montage : aperçu vidéo, timeline, mèmes déplaçables à la souris et redimensionnables dans le temps. La transcription n'y apparaît plus ; les sous-titres restent dans les vidéos finales.
 - Option « Sans mèmes » conservée et prioritaire sur le choix manuel.
+- Option « Sans sons de mèmes » (aucun bruitage) et, dans le studio de vérification, ajout de sons de mèmes à choisir, importer et placer à un moment précis (aussi par mème personnel).
 
 ### 🔧 Corrigé
+- Les mèmes qui n'apparaîtraient pas dans le rendu (fichier absent, hors des segments conservés, visible moins de 0,2 s) sont retirés du plan avant la vérification, avec leur bruitage associé.
+- Une coupe de l'IA qui dépasse de quelques dixièmes de seconde la fin du clip est ramenée à la durée du clip au lieu d'arrêter le montage.
 - Le cache de transcription est propre à chaque vidéo (chemin, taille et date) : deux vidéos de même nom ne se mélangent plus.
 - Les clés API mémorisées sont chiffrées avec Windows (DPAPI) ; les anciennes clés en clair restent lisibles.
 
