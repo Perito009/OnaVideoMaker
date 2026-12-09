@@ -100,7 +100,17 @@ foreach ($relative in $allowedAssets) {
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "THIRD_PARTY_NOTICES.md") -Destination $appDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "LICENSE") -Destination $appDir
-Compress-Archive -Path (Join-Path $appDir "*") -DestinationPath $archive
+for ($attempt = 1; $attempt -le 6; $attempt++) {
+    Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue
+    try {
+        Compress-Archive -Path (Join-Path $appDir "*") -DestinationPath $archive -ErrorAction Stop
+        break
+    } catch {
+        # Un antivirus peut verrouiller brièvement les fichiers fraîchement générés
+        if ($attempt -eq 6) { throw }
+        Start-Sleep -Seconds 10
+    }
+}
 
 & $iscc "/O$output" "/DAppSource=$appDir" installer.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit code $LASTEXITCODE)." }
