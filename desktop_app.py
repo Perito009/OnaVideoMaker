@@ -43,6 +43,8 @@ LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/relea
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
 LOG_FILE = SETTINGS_FILE.with_name("last_run.log")
+# Le worker émet 40 % une fois les moments choisis ; le reste de la barre correspond au rendu des clips
+RENDER_START_PERCENT = 40
 MEME_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".mkv", ".webm"}
 MUSIC_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 
@@ -1870,6 +1872,10 @@ class MainWindow(QMainWindow):
         self.elapsed_timer.setInterval(1000)
         self.elapsed_timer.timeout.connect(self._update_elapsed)
         self._started_at = 0.0
+        self._paused_total = 0.0
+        self._pause_since = 0.0
+        self._render_started = None
+        self._last_progress_at = None
         self._log_reset = True
         for button in self.findChildren(QPushButton):
             button.setCursor(Qt.PointingHandCursor)
@@ -2022,29 +2028,49 @@ class MainWindow(QMainWindow):
         minutes, seconds = divmod(remainder, 60)
         return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
+    def _active_elapsed(self) -> float:
+        """Temps de travail réel, sans les pauses où l'utilisateur relit ou valide un plan."""
+        now = time.monotonic()
+        paused = self._paused_total + (now - self._pause_since if self._pause_since else 0.0)
+        return max(0.0, now - self._started_at - paused)
+
+    def _pause_clock(self) -> None:
+        if not self._pause_since:
+            self._pause_since = time.monotonic()
+
+    def _resume_clock(self) -> None:
+        if self._pause_since:
+            self._paused_total += time.monotonic() - self._pause_since
+            self._pause_since = 0.0
+
+    def _estimate_remaining(self, elapsed: float) -> str:
+        percent = self.bar.value()
+        if percent >= 100:
+            return "Finalisation…"
+        # Avant le rendu, la durée dépend du matériel et de la vidéo : aucune estimation honnête n'est possible.
+        if self._render_started is None or percent <= RENDER_START_PERCENT or self._last_progress_at is None:
+            return "estimation après le 1er clip"
+        done = (percent - RENDER_START_PERCENT) / (100 - RENDER_START_PERCENT)
+        seconds_per_clip_share = (self._last_progress_at - self._render_started) / done
+        remaining = seconds_per_clip_share * (1 - done) - (elapsed - self._last_progress_at)
+        return self._format_duration(max(0.0, remaining))
+
     def _update_elapsed(self) -> None:
         if not self._started_at:
             return
-        elapsed = time.monotonic() - self._started_at
-        percent = self.bar.value()
-        remaining = "—"
-
-        # Calculer le temps restant dès que possible (après 1%)
-        # Éviter division par zéro et 100%
-        if 1 <= percent < 100:
-            # Estimation basée sur la progression actuelle
-            remaining = self._format_duration(elapsed * (100 - percent) / percent)
-        elif percent >= 100:
-            # Montage/export en cours, pas d'estimation fiable
-            remaining = "Finalisation..."
-
+        elapsed = self._active_elapsed()
         self.time_label.setText(
             f"Durée écoulée : {self._format_duration(elapsed)}   •   "
-            f"Temps restant estimé : {remaining}"
+            f"Temps restant estimé : {self._estimate_remaining(elapsed)}"
         )
 
     def _update_progress(self, value: int) -> None:
         self.bar.setValue(value)
+        if self._started_at and value >= RENDER_START_PERCENT:
+            now = self._active_elapsed()
+            if self._render_started is None:
+                self._render_started = now
+            self._last_progress_at = now
         stages = (
             (5, "Analyse du chat"),
             (30, "Transcription audio"),
@@ -2281,6 +2307,10 @@ class MainWindow(QMainWindow):
         self.progress_title.setText("Préparation du traitement…")
         self.time_label.setText("Durée écoulée : 00:00   •   Temps restant estimé : —")
         self._started_at = time.monotonic()
+        self._paused_total = 0.0
+        self._pause_since = 0.0
+        self._render_started = None
+        self._last_progress_at = None
         self.elapsed_timer.start()
         self.start_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -2310,15 +2340,18 @@ class MainWindow(QMainWindow):
             pass
 
     def _show_low_potential_warning(self, message: str) -> None:
+        self._pause_clock()
         try:
             QMessageBox.warning(self, APP_NAME, message)
         finally:
+            self._resume_clock()
             if self.worker:
                 self.worker.acknowledge_low_potential()
 
     def _show_plan_preview(self, title: str, plan: dict, transcript: str) -> None:
         worker = self.worker
         selected = None
+        self._pause_clock()
         try:
             manual_memes = bool(worker and worker.cfg.get("manual_memes") and not worker.cfg.get("disable_memes"))
             dialog = PlanPreviewDialog(
@@ -2329,6 +2362,7 @@ class MainWindow(QMainWindow):
             if dialog.exec() == QDialog.Accepted:
                 selected = dialog.selected_plan()
         finally:
+            self._resume_clock()
             if worker:
                 worker.submit_preview(selected)
 

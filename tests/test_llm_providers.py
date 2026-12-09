@@ -1412,6 +1412,29 @@ def test_game_zone_fields_follow_the_custom_checkbox(window):
     assert game == (1920, 1080, 0, 0) and len(cam) == 4
 
 
+def test_remaining_time_uses_clip_rendering_pace_and_ignores_review_pauses(window, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(desktop_app.time, "monotonic", lambda: clock[0])
+    window._started_at = clock[0]
+    window._update_progress(5)
+    window._update_progress(40)
+    window._update_elapsed()
+    assert "estimation après le 1er clip" in window.time_label.text()
+    clock[0] += 60                      # premier clip : 60 s de travail sur 4 clips
+    window._pause_clock()
+    clock[0] += 300                     # relecture du plan par l'utilisateur, non comptée
+    window._resume_clock()
+    window._update_progress(55)
+    clock[0] += 30                      # 30 s déjà écoulées sur le clip suivant
+    window._update_elapsed()
+    text = window.time_label.text()
+    assert "Durée écoulée : 01:30" in text
+    assert "Temps restant estimé : 02:30" in text    # 3 clips × 60 s − 30 s
+    window._update_progress(100)
+    window._update_elapsed()
+    assert "Finalisation" in window.time_label.text()
+
+
 def test_progress_and_results_are_shown_in_the_window(window, tmp_path):
     window._update_progress(42)
     assert window.bar.value() == 42
