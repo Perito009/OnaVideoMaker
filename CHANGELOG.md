@@ -21,6 +21,7 @@ Toutes les modifications notables sont documentées dans ce fichier.
 - Mentions de licences tierces (`THIRD_PARTY_NOTICES.md`, FFmpeg GPL v3) incluses dans l'installateur et le zip.- Styles visuels optionnels (étalonnage, effets, stabilisation, sous-titres animés) : liste « Style visuel », désactivée par défaut. Voir `ENHANCEMENTS_GUIDE.md`.
 - Bibliothèque de mèmes et de musiques : import de fichiers sans connaître les dossiers, choix automatique ou manuel.
 - Éditeur visuel façon logiciel de montage : aperçu vidéo, timeline, mèmes déplaçables à la souris et redimensionnables dans le temps. La transcription n'y apparaît plus ; les sous-titres restent dans les vidéos finales.
+- Option « Nombre de vidéos » (3 à 10) : l'IA propose au moins ce nombre d'extraits, complétés au besoin par des fenêtres de secours.
 - Option « Sans mèmes » conservée et prioritaire sur le choix manuel.
 - Option « Sans sons de mèmes » (aucun bruitage) et, dans le studio de vérification, ajout de sons de mèmes à choisir, importer et placer à un moment précis (aussi par mème personnel).
 

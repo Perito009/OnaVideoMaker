@@ -699,8 +699,13 @@ Réponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schéma :
 
 
 def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, model_name: str | None = None,
-                video_duration: float | None = None, gaming_mode: bool = False) -> list[dict]:
+                video_duration: float | None = None, gaming_mode: bool = False, min_clips: int = 3) -> list[dict]:
     print("[Agent 1] Sélection des meilleurs moments...")
+    count_instruction = (
+        f"\nL'utilisateur veut {min_clips} vidéos : propose au moins {min_clips} extraits distincts "
+        "(sans chevauchement), en complétant avec les meilleurs moments restants si besoin."
+        if min_clips > 3 else ""
+    )
     duration_info = (
         f"Durée de la vidéo : {video_duration:.6f} secondes. "
         "Chaque clip doit commencer à 0 seconde ou après et se terminer avant ou à la fin de la vidéo.\n\n"
@@ -720,7 +725,7 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
-            {"role": "system", "content": AGENT_1_SYSTEM_PROMPT + gaming_instruction},
+            {"role": "system", "content": AGENT_1_SYSTEM_PROMPT + count_instruction + gaming_instruction},
             {"role": "user", "content": f"{duration_info}Voici les données du stream :\n\n{prompt_payload_text}"},
         ],
     )

@@ -1116,6 +1116,18 @@ def test_minimum_three_clips_even_without_potential():
     assert len(pipeline.ensure_minimum_clips([], words, [], 600.0)) == 3
 
 
+def test_requested_clip_count_reaches_the_prompt_and_the_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    client = _fake_llm({"clips": []})
+    pipeline.run_agent_1("texte", llm_client=client, model_name="m", min_clips=7)
+    system = client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    assert "7 vidéos" in system
+    pipeline.run_agent_1("texte", llm_client=client, model_name="m")
+    assert "vidéos" not in client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    words = [{"word": "mot", "start": float(t), "end": t + 0.5} for t in range(0, 900, 2)]
+    assert len(pipeline.ensure_minimum_clips([], words, [], 900.0, 7)) == 7
+
+
 def test_minimum_clips_prefers_busy_windows_and_chat_peaks():
     words = [{"word": "x", "start": float(t), "end": t + 0.4} for t in range(300, 340)]
     peaks = [{"start_sec": 500.0, "end_sec": 520.0, "hype_score": 50}]

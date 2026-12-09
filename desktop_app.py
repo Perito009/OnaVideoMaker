@@ -37,6 +37,7 @@ import lol_events  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
+MAX_CLIP_COUNT = 10
 APP_VERSION = "1.4.0"
 LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
@@ -1518,10 +1519,11 @@ class Worker(QObject):
                 )
                 transcript += "\nCes instants indiquent les kills, pas forcément le début du combat."
             agent_options = {"gaming_mode": True} if gaming and "mode" in cfg else {}
+            clip_count = max(3, min(MAX_CLIP_COUNT, int(cfg.get("clip_count", 3) or 3)))
             clips = pipeline.run_agent_1(
                 transcript,
                 llm_client=llm_client, model_name=cfg["model"],
-                video_duration=video_duration, **agent_options,
+                video_duration=video_duration, min_clips=clip_count, **agent_options,
             )
             found = len(clips)
             if gaming:
@@ -1531,9 +1533,12 @@ class Worker(QObject):
                 clips = lol_events.add_event_clips(clips, game_events, video_duration)
             self.progress.emit(40)
             before_fallback = len(clips)
-            clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration)
+            clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration, clip_count)
             if not clips:
                 raise ValueError("Impossible de créer un extrait : durée vidéo invalide.")
+            if len(clips) < clip_count:
+                self.log.emit(
+                    f"La vidéo est trop courte pour {clip_count} extraits distincts : {len(clips)} seront créés.")
             if len(clips) > before_fallback:
                 self.log.emit(
                     f"Le LLM a proposé {found} extrait(s) : {len(clips) - before_fallback} extrait(s) de secours "
@@ -1752,6 +1757,15 @@ class MainWindow(QMainWindow):
         self.enhancement.setCurrentIndex(max(0, self.enhancement.findData(self.settings.get("enhancement", ""))))
         self.enhancement.setToolTip("Étalonnage, effets et sous-titres animés optionnels appliqués au rendu final.")
         mode_form.addRow("Style visuel", self.enhancement)
+        self.clip_count = QSpinBox()
+        self.clip_count.setRange(3, MAX_CLIP_COUNT)
+        self.clip_count.setValue(max(3, min(MAX_CLIP_COUNT, int(self.settings.get("clip_count", 3) or 3))))
+        self.clip_count.setSuffix(" vidéos")
+        self.clip_count.setAccessibleName("Nombre de vidéos à créer")
+        self.clip_count.setToolTip(
+            "Nombre minimal de vidéos que l'IA doit créer à partir de la source. "
+            "Plus il est élevé, plus le montage est long.")
+        mode_form.addRow("Nombre de vidéos", self.clip_count)
         self.preview_plan = QCheckBox("Vérifier chaque plan avant le rendu")
         self.preview_plan.setChecked(bool(self.settings.get("preview_plan", False)))
         self.preview_plan.setToolTip("Ouvre le studio vidéo pour vérifier les coupes et ajuster ou retirer les effets.")
@@ -2401,6 +2415,7 @@ class MainWindow(QMainWindow):
             "model": self.model.currentText().strip(),
             "device": self.device.currentText(),
             "whisper_size": self.whisper.currentText(),
+            "clip_count": self.clip_count.value(),
             "cpu_threads": self.cpu_threads.value(),
             "auto_cam": self.auto_cam.isChecked(),
             "game_custom": self.game_custom.isChecked(),
