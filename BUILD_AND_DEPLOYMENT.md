@@ -41,6 +41,8 @@ ajoutent leurs propres médias après installation.
 4. Vérifier la détection LoL si elle fait partie de la release, ainsi que la
    conservation des fichiers utilisateur lors d'une mise à jour et désinstallation.
 5. Vérifier que la version affichée, l'installateur et le tag concordent.
+6. Sur un PC sans Python, tester l'éditeur visuel (lecture vidéo comprise) et un
+   premier montage avec Internet, car le modèle Whisper est téléchargé à ce moment.
 
 ## Publication et retour arrière
 

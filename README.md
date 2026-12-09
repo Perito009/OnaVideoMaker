@@ -122,6 +122,9 @@ pas automatiquement de fichier `.env`. Si « Mémoriser » est activé, les clé
 chiffrées avec Windows (DPAPI) et ne peuvent être relues que par le même compte
 Windows sur ce PC ; hors Windows, elles restent en clair.
 
+> **Premier lancement :** le modèle Whisper choisi est téléchargé au premier
+> montage ; une connexion Internet est donc nécessaire à ce moment-là.
+
 ### Paramètres Caméra
 Configurables dans l'interface gauche:
 - **Largeur** : 0-1920px (défaut: 360)

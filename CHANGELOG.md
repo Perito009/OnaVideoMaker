@@ -15,6 +15,23 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ---
 
+## [1.4.0] - Préparation de la release
+
+### ✨ Ajouté
+- Bibliothèque de mèmes et de musiques : import de fichiers sans connaître les dossiers, choix automatique ou manuel.
+- Éditeur visuel façon logiciel de montage : aperçu vidéo, timeline, mèmes déplaçables à la souris et redimensionnables dans le temps. La transcription n'y apparaît plus ; les sous-titres restent dans les vidéos finales.
+- Option « Sans mèmes » conservée et prioritaire sur le choix manuel.
+
+### 🔧 Corrigé
+- Le cache de transcription est propre à chaque vidéo (chemin, taille et date) : deux vidéos de même nom ne se mélangent plus.
+- Les clés API mémorisées sont chiffrées avec Windows (DPAPI) ; les anciennes clés en clair restent lisibles.
+
+### ℹ️ Notes
+- L'aperçu est indicatif : zooms, transitions, sous-titres, musiques et bruitages ne sont appliqués qu'au rendu final.
+- Au premier montage, Whisper télécharge son modèle : une connexion Internet est nécessaire.
+
+---
+
 ## [1.3.0] - Préparation de la release
 
 ### ✨ Ajoutées
