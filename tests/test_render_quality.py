@@ -52,6 +52,42 @@ def test_normal_render_uses_single_full_height_video(tmp_path, monkeypatch):
     assert 0 <= data.find(b"moov") < data.find(b"mdat")
 
 
+@pytest.mark.parametrize("preset", list(pipeline.enhancements.QUICK_UPGRADE_PRESETS))
+def test_real_render_with_each_visual_style_keeps_size_and_duration(tmp_path, monkeypatch, preset):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent du PATH")
+    video = tmp_path / "source.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2",
+        "-f", "lavfi", "-i", "sine=d=2", "-shortest",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    monkeypatch.setattr(pipeline, "ENHANCEMENT_PRESET", preset)
+    plain = tmp_path / "plain.mp4"
+    styled = tmp_path / "styled.mp4"
+    words = [{"word": "Salut", "start": 0.2, "end": 0.6}, {"word": "tout", "start": 0.7, "end": 1.0}]
+    for out, name in ((plain, ""), (styled, preset)):
+        monkeypatch.setattr(pipeline, "ENHANCEMENT_PRESET", name)
+        pipeline.render_clip_with_ffmpeg(
+            video, {"clip_id": f"c_{out.stem}", "start_time": 0, "end_time": 2},
+            {"cuts_to_keep": [{"start": 0, "end": 2}]}, words, out, mode="normal",
+        )
+    frame = _frame_at(styled, 1.0)
+    assert frame.shape[:2] == (1920, 1080)
+    assert abs(pipeline.get_video_duration(styled) - 2.0) < 0.25
+    assert np.abs(frame.astype(int) - _frame_at(plain, 1.0).astype(int)).mean() > 0.5
+
+
+def test_visual_style_is_off_by_default_and_filters_are_empty():
+    assert pipeline.ENHANCEMENT_PRESET == ""
+    assert pipeline.enhancements.build_video_filter(pipeline.enhancements.get_preset("")) == ""
+    assert pipeline.enhancements.subtitle_animation_tags("") == ""
+
+
 @pytest.mark.parametrize("kind", ["png", "mp4", "gif"])
 def test_real_render_keeps_memes_visible_and_syncs_cuts(tmp_path, monkeypatch, kind):
     ffmpeg = shutil.which("ffmpeg")

@@ -24,6 +24,7 @@ except ImportError:  # faster-whisper < 1.1
     BatchedInferencePipeline = None
 from openai import OpenAI
 from llm_providers import chat_completion
+import video_enhancements as enhancements
 
 # ==========================================
 # CONFIGURATION GÉNÉRALE
@@ -111,6 +112,9 @@ CRF_PROFILES = {
     "balanced": {"crf": 20, "preset": "medium", "audio": "192k", "desc": "TikTok optimal (défaut)"},
     "fast": {"crf": 24, "preset": "faster", "audio": "128k", "desc": "Web/Mobile (compression max)"},
 }
+
+# Style visuel optionnel (cinematic, gaming, social, dynamic) ; vide = rendu historique inchangé
+ENHANCEMENT_PRESET = os.getenv("ENHANCEMENT_PRESET", "")
 
 # Coordonnées de recadrage sur ta source 1920x1080 : "largeur:hauteur:x:y"
 FACECAM_CROP = "iw*0.17188:ih*0.25926:iw*0.6875:ih*0.74074"
@@ -1065,7 +1069,8 @@ def _join_subtitle_words(words: list[str]) -> str:
     return text
 
 
-def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path) -> None:
+def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path,
+                        animation: str = "") -> None:
     """Génère des sous-titres lisibles sur une toile verticale 1080x1920."""
     header = """[Script Info]
 Title: OnaVideoMaker Clip
@@ -1092,6 +1097,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ]
 
     events = []
+    anim_tags = enhancements.subtitle_animation_tags(animation)
     i = 0
     while i < len(relevant):
         group_size = min(3, len(relevant) - i)
@@ -1119,7 +1125,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         text = _join_subtitle_words([g["word"] for g in group]).replace("\n", " ")
         text = text.replace("\\", "").replace("{", "").replace("}", "")
 
-        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{text}")
+        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{anim_tags}{text}")
         i += group_size
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -1312,6 +1318,15 @@ def render_clip_with_ffmpeg(
             str(merged_raw),
         ])
 
+    # 1b. Style visuel optionnel (stabilisation avant recadrage)
+    enh_preset = enhancements.get_preset(ENHANCEMENT_PRESET)
+    if enh_preset:
+        print(f"[Style] Preset « {ENHANCEMENT_PRESET} » : {enhancements.get_enhancement_summary(enh_preset)}")
+    if enh_preset.get("stabilization"):
+        stabilized = clip_work_dir / "merged_stab.mp4"
+        if enhancements.stabilize_video(run_ffmpeg, merged_raw, stabilized, clip_work_dir):
+            stabilized.replace(merged_raw)
+
     # 2. Générer le fichier de sous-titres .ass
     ass_path = clip_work_dir / "subs.ass"
     cuts = plan["cuts_to_keep"]
@@ -1322,7 +1337,8 @@ def render_clip_with_ffmpeg(
         ):
             mapped_words.append({"word": word["word"], "start": start, "end": end})
     mapped_words.sort(key=lambda word: word["start"])
-    build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path)
+    build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path,
+                        animation=enh_preset.get("animated_subs", ""))
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
     # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX) - v1.2.0 Fix MP4 memes
@@ -1457,6 +1473,10 @@ def render_clip_with_ffmpeg(
         ]
 
     current_v = "base_v"
+    style_filter = enhancements.build_video_filter(enh_preset)
+    if style_filter:
+        filter_parts.append(f"[base_v]{style_filter}[base_styled]")
+        current_v = "base_styled"
     meme_w, meme_h = 720, 540
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:

@@ -1369,6 +1369,7 @@ class Worker(QObject):
             cfg = self.cfg
             llm_client = create_client(cfg["provider"], cfg["llm_key"])
             pipeline.GIPHY_API_KEY = cfg["giphy_key"]
+            pipeline.ENHANCEMENT_PRESET = cfg.get("enhancement", "")
             gaming = cfg.get("mode", "gaming") == "gaming"
             if gaming and cfg.get("auto_cam"):
                 self.log.emit("Détection automatique de la webcam…")
@@ -1644,6 +1645,14 @@ class MainWindow(QMainWindow):
         self.mode.addItem("Montage normal (sans webcam)", "normal")
         self.mode.setCurrentIndex(1 if self.settings.get("mode") == "normal" else 0)
         mode_form.addRow("Mode", self.mode)
+        self.enhancement = QComboBox()
+        self.enhancement.setAccessibleName("Style visuel")
+        self.enhancement.addItem("Aucun (rendu standard)", "")
+        for key, preset in pipeline.enhancements.QUICK_UPGRADE_PRESETS.items():
+            self.enhancement.addItem(preset["desc"], key)
+        self.enhancement.setCurrentIndex(max(0, self.enhancement.findData(self.settings.get("enhancement", ""))))
+        self.enhancement.setToolTip("Étalonnage, effets et sous-titres animés optionnels appliqués au rendu final.")
+        mode_form.addRow("Style visuel", self.enhancement)
         self.preview_plan = QCheckBox("Vérifier chaque plan avant le rendu")
         self.preview_plan.setChecked(bool(self.settings.get("preview_plan", False)))
         self.preview_plan.setToolTip("Ouvre le studio vidéo pour vérifier les coupes et ajuster ou retirer les effets.")
@@ -2272,6 +2281,7 @@ class MainWindow(QMainWindow):
 
         cfg = {
             "mode": self.mode.currentData(),
+            "enhancement": self.enhancement.currentData() or "",
             "preview_plan": self.preview_plan.isChecked(),
             "disable_memes": self.disable_memes.isChecked(),
             "manual_memes": self.manual_memes.isChecked(),
