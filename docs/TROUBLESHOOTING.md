@@ -199,6 +199,12 @@ chargement échoue encore, consultez le journal pour chaque modèle et vérifiez
 la connexion Internet, l'espace disque et la mémoire disponible. Le cache
 Hugging Face n'est pas supprimé automatiquement.
 
+Si Windows signale `WinError 448` (point de montage non approuvé), l'application
+télécharge le modèle dans `whisper_models` du dossier de données OnaVideoMaker,
+avec un cache séparé. Ce téléchargement nécessite Internet et de l'espace disque
+supplémentaire ; le cache Hugging Face partagé reste intact. Redémarrez
+l'application après installation d'une version comprenant ce correctif.
+
 ---
 
 ### Erreur de Mémoire

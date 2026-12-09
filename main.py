@@ -537,25 +537,45 @@ def _transcribe_words(model: WhisperModel, video_path: Path, on_gpu: bool) -> li
     return _collect_words(segments)
 
 
-def _load_whisper_cpu(model_size: str, cpu_threads: int) -> WhisperModel:
+def _load_whisper_cpu_files(model_path: Path, cpu_threads: int) -> WhisperModel:
+    names = ("config.json", "tokenizer.json", "preprocessor_config.json",
+             "vocabulary.txt", "vocabulary.json")
+    files: dict[str, bytes | BinaryIO] = {
+        name: (model_path / name).read_bytes() for name in names if (model_path / name).is_file()
+    }
+    with (model_path / "model.bin").open("rb") as model_file:
+        files["model.bin"] = model_file
+        return WhisperModel(
+            str(model_path), device="cpu", compute_type="int8", cpu_threads=cpu_threads, files=files
+        )
+
+
+def _load_whisper_cpu_from(model: str, cpu_threads: int, *, local: bool = False) -> WhisperModel:
     try:
-        return WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
+        return WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
     except RuntimeError as exc:
         if "Unable to open file 'model.bin'" not in str(exc):
             raise
-        print(f"[Whisper] Ouverture native de {model_size} impossible : {exc}")
+        print(f"[Whisper] Ouverture native de {model} impossible : {exc}")
         print("[Whisper] Nouvelle tentative par lecture Python du modèle (mémoire supplémentaire nécessaire).")
-        model_path = Path(download_model(model_size))
-        names = ("config.json", "tokenizer.json", "preprocessor_config.json",
-                 "vocabulary.txt", "vocabulary.json")
-        files: dict[str, bytes | BinaryIO] = {
-            name: (model_path / name).read_bytes() for name in names if (model_path / name).is_file()
-        }
-        with (model_path / "model.bin").open("rb") as model_file:
-            files["model.bin"] = model_file
-            return WhisperModel(
-                str(model_path), device="cpu", compute_type="int8", cpu_threads=cpu_threads, files=files
-            )
+        model_path = Path(model if local else download_model(model))
+        return _load_whisper_cpu_files(model_path, cpu_threads)
+
+
+def _load_whisper_cpu(model_size: str, cpu_threads: int) -> WhisperModel:
+    try:
+        return _load_whisper_cpu_from(model_size, cpu_threads)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 448:
+            raise
+        print(f"[Whisper] Cache Windows inaccessible (WinError 448) : {exc}")
+        print("[Whisper] Téléchargement du modèle dans un dossier isolé ; connexion et espace disque nécessaires.")
+        model_key = hashlib.sha256(model_size.encode("utf-8")).hexdigest()
+        model_root = BASE_DIR / "whisper_models" / model_key
+        model_path = download_model(
+            model_size, output_dir=str(model_root / "model"), cache_dir=str(model_root / "cache")
+        )
+        return _load_whisper_cpu_from(model_path, cpu_threads, local=True)
 
 
 def transcribe_video(

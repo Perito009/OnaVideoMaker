@@ -1042,6 +1042,95 @@ def test_whisper_does_not_retry_unrelated_native_errors(monkeypatch):
     download.assert_not_called()
 
 
+@pytest.mark.parametrize("failure_point", ["native", "python"])
+def test_whisper_redownloads_isolated_after_untrusted_cache_link(
+    tmp_path, monkeypatch, failure_point
+):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "model.bin").write_bytes(b"shared")
+    (shared / "config.json").write_bytes(b"{}")
+    marker = shared / "keep.incomplete"
+    marker.write_text("shared", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path / "app")
+    error = OSError("untrusted mount point")
+    error.winerror = 448
+    expected = object()
+    loads = []
+    downloads = []
+    read_bytes = Path.read_bytes
+
+    def read_shared(path):
+        if path == shared / "config.json":
+            raise error
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_shared)
+
+    def load_model(path, **kwargs):
+        loads.append(path)
+        if len(loads) == 1:
+            if failure_point == "native":
+                raise error
+            raise RuntimeError("Unable to open file 'model.bin' in model")
+        assert Path(path).is_dir()
+        return expected
+
+    def download(size, **kwargs):
+        downloads.append(kwargs)
+        if not kwargs:
+            return str(shared)
+        output = Path(kwargs["output_dir"])
+        output.mkdir(parents=True)
+        (output / "model.bin").write_bytes(b"isolated")
+        return str(output)
+
+    monkeypatch.setattr(pipeline, "WhisperModel", load_model)
+    monkeypatch.setattr(pipeline, "download_model", download)
+    assert pipeline._load_whisper_cpu("small", 2) is expected
+    isolated = downloads[-1]
+    assert Path(isolated["output_dir"]).is_relative_to(pipeline.BASE_DIR)
+    assert Path(isolated["cache_dir"]).is_relative_to(pipeline.BASE_DIR)
+    assert loads[-1] == isolated["output_dir"]
+    assert marker.read_text(encoding="utf-8") == "shared"
+
+
+def test_whisper_does_not_redownload_for_other_filesystem_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WhisperModel", MagicMock(
+        side_effect=RuntimeError("Unable to open file 'model.bin' in model")))
+    download = MagicMock(side_effect=PermissionError("access denied"))
+    monkeypatch.setattr(pipeline, "download_model", download)
+    with pytest.raises(PermissionError, match="access denied"):
+        pipeline._load_whisper_cpu("small", 1)
+    download.assert_called_once_with("small")
+
+
+def test_whisper_isolated_model_retains_python_stream_fallback(tmp_path, monkeypatch):
+    error = OSError("untrusted mount point")
+    error.winerror = 448
+    expected = object()
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "model.bin").write_bytes(b"weights")
+    (model_dir / "config.json").write_bytes(b"{}")
+    calls = []
+
+    def load_model(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise error
+        if "files" not in kwargs:
+            raise RuntimeError("Unable to open file 'model.bin' in model")
+        assert kwargs["files"]["model.bin"].read() == b"weights"
+        return expected
+
+    monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "WhisperModel", load_model)
+    monkeypatch.setattr(pipeline, "download_model", lambda *args, **kwargs: str(model_dir))
+    assert pipeline._load_whisper_cpu("tiny", 2) is expected
+    assert calls == ["tiny", str(model_dir), str(model_dir)]
+
+
 def test_whisper_logs_loading_errors_without_deleting_shared_cache(tmp_path, monkeypatch, capsys):
     cache = tmp_path / "cache"
     cache.mkdir()
