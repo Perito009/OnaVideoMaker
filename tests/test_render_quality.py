@@ -16,6 +16,15 @@ def _frame_at(path, seconds):
     raise AssertionError(f"No frame at {seconds}s")
 
 
+@pytest.mark.parametrize("position", [
+    {"x": -0.1, "y": 0.5}, {"x": 0.5, "y": float("nan")},
+    {"x": "0.5", "y": 0.5}, {"x": 0.5}, "center",
+])
+def test_invalid_dragged_meme_position_is_rejected(position):
+    with pytest.raises(ValueError, match="Position du mème invalide"):
+        pipeline.get_overlay_xy({"position_xy": position})
+
+
 def test_normal_render_uses_single_full_height_video(tmp_path, monkeypatch):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -39,6 +48,8 @@ def test_normal_render_uses_single_full_height_video(tmp_path, monkeypatch):
     frame = _frame_at(output, 0.4)
     assert frame.shape[:2] == (1920, 1080)
     assert frame[200, 540, 2] > 180 and frame[1700, 540, 2] > 180
+    data = output.read_bytes()
+    assert 0 <= data.find(b"moov") < data.find(b"mdat")
 
 
 @pytest.mark.parametrize("kind", ["png", "mp4", "gif"])
@@ -114,6 +125,39 @@ def test_subtitles_map_only_words_in_kept_segments(tmp_path):
     path = tmp_path / "subs.ass"
     pipeline.build_ass_subtitles([{"word": "fin", "start": 1.9, "end": 2.0}], 0, 2, path)
     assert "0:00:02.00" in path.read_text(encoding="utf-8")
+
+
+def test_subtitles_do_not_overlap_when_speech_is_fast(tmp_path):
+    words = [
+        {"word": word, "start": start, "end": end}
+        for word, start, end in [
+            ("un", 0.0, 0.04), ("deux", 0.04, 0.08), ("trois", 0.08, 0.12),
+            ("quatre", 0.15, 0.2), ("cinq", 0.2, 0.25), ("six", 0.25, 0.3),
+        ]
+    ]
+    path = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles(words, 0, 1, path)
+    text = path.read_text(encoding="utf-8")
+    events = [line.split(",", 9) for line in text.splitlines() if line.startswith("Dialogue:")]
+    assert len(events) == 2
+    assert events[0][2] <= events[1][1]
+    assert all(event[3] == "Default" for event in events)
+
+
+def test_subtitles_keep_simultaneous_words_visible(tmp_path):
+    words = [{"word": word, "start": 0.1, "end": 0.4}
+             for word in ("un", "deux", "trois", "quatre")]
+    path = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles(words, 0, 1, path)
+    events = [line for line in path.read_text(encoding="utf-8").splitlines()
+              if line.startswith("Dialogue:")]
+    assert len(events) == 1
+    assert "un deux trois quatre" in events[0]
+
+
+def test_ass_time_rolls_over_at_minute_and_hour():
+    assert pipeline.format_ass_time(59.999) == "0:01:00.00"
+    assert pipeline.format_ass_time(3599.999) == "1:00:00.00"
 
 
 def test_speech_ducking_intervals_follow_cuts():

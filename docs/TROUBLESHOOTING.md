@@ -191,6 +191,16 @@ source et les messages FFmpeg avant de réessayer.
 
 ---
 
+### Modèle Whisper impossible à ouvrir
+
+Si l'ouverture native de `model.bin` échoue, l'application réessaie de lire le
+modèle par Python. Ce repli peut nécessiter davantage de mémoire. Si le
+chargement échoue encore, consultez le journal pour chaque modèle et vérifiez
+la connexion Internet, l'espace disque et la mémoire disponible. Le cache
+Hugging Face n'est pas supprimé automatiquement.
+
+---
+
 ### Erreur de Mémoire
 
 **Erreur:**

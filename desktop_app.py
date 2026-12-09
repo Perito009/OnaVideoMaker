@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -9,14 +10,21 @@ import traceback
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import QObject, QPointF, QThread, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QIcon, QMouseEvent, QPixmap
+from PySide6.QtCore import QObject, QPointF, QRectF, QThread, QTimer, QUrl, Signal, Qt
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
-    QScrollArea, QDialog, QFrame,
+    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget,
+    QScrollArea, QDialog, QFrame, QListWidgetItem, QSlider,
 )
+
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+except ModuleNotFoundError as exc:
+    if exc.name != "PySide6.QtMultimedia":
+        raise
+    QAudioOutput = QMediaPlayer = QVideoSink = None
 
 # Doit rester AVANT l'import du pipeline : en mode fenêtré sys.stdout peut être None
 if sys.stdout is None:
@@ -29,12 +37,14 @@ import lol_events  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
 LOG_FILE = SETTINGS_FILE.with_name("last_run.log")
+MEME_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".mkv", ".webm"}
+MUSIC_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 
 # Thème sombre « studio » : fond #0b1020, cartes #131a2e, accent indigo → violet
 STYLESHEET = """
@@ -57,20 +67,20 @@ STYLESHEET = """
     QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 16px;
                        padding: 0 8px; color: #a5b4fc; font-size: 12px; }
 
-    QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QListWidget {
         background: #0e1426; border: 1px solid #2a3556; border-radius: 9px; padding: 8px 10px;
         selection-background-color: #6366f1; selection-color: #ffffff; color: #e8ecf7;
     }
-    QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border: 1px solid #44528a; }
-    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QListWidget:focus {
+    QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover { border: 1px solid #44528a; }
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus, QListWidget:focus {
         border: 1px solid #818cf8; background: #101833;
     }
-    QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: #5d6788; background: #0c1122; }
+    QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: #5d6788; background: #0c1122; }
     QComboBox::drop-down { border: 0; background: transparent; width: 28px; }
     QComboBox::down-arrow { image: url({ARROW_DOWN}); width: 12px; height: 12px; }
-    QSpinBox::up-button, QSpinBox::down-button { border: 0; background: transparent; width: 22px; }
-    QSpinBox::up-arrow { image: url({ARROW_UP}); width: 10px; height: 10px; }
-    QSpinBox::down-arrow { image: url({ARROW_DOWN}); width: 10px; height: 10px; }
+    QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { border: 0; background: transparent; width: 22px; }
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url({ARROW_UP}); width: 10px; height: 10px; }
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url({ARROW_DOWN}); width: 10px; height: 10px; }
     QComboBox QAbstractItemView { background: #131a2e; color: #e8ecf7; border: 1px solid #2f3b63;
                                   selection-background-color: #4f46e5; outline: 0; }
     QPlainTextEdit#logs { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: #c7d2fe; }
@@ -112,6 +122,7 @@ STYLESHEET = """
     QCheckBox:focus { color: #ffffff; }
 
     QScrollArea#cfgScroll, QWidget#cfgContainer { background: transparent; border: 0; }
+    QScrollArea#editorScroll, QWidget#editorContent { background: #0e1426; border: 0; }
     QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
     QScrollBar::handle:vertical { background: #2f3b63; border-radius: 4px; min-height: 28px; }
     QScrollBar::handle:vertical:hover { background: #4a5a9c; }
@@ -182,6 +193,50 @@ class FileDropEdit(QLineEdit):
                 event.acceptProposedAction()
                 return
         event.ignore()
+
+
+def _protect(secret: str) -> str:
+    """Chiffre un secret avec DPAPI (lié au compte Windows) ; ailleurs, il reste en clair."""
+    if not secret or sys.platform != "win32":
+        return secret
+    import base64
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    raw = secret.encode("utf-8")
+    src = Blob(len(raw), ctypes.cast(ctypes.create_string_buffer(raw, len(raw)), ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    if not ctypes.windll.crypt32.CryptProtectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        return secret
+    try:
+        return "dpapi:" + base64.b64encode(ctypes.string_at(out.pbData, out.cbData)).decode("ascii")
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def _unprotect(value: str) -> str:
+    """Déchiffre une valeur produite par _protect ; les anciennes valeurs en clair sont conservées."""
+    if not isinstance(value, str) or not value.startswith("dpapi:") or sys.platform != "win32":
+        return value if isinstance(value, str) else ""
+    import base64
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    raw = base64.b64decode(value[6:])
+    src = Blob(len(raw), ctypes.cast(ctypes.create_string_buffer(raw, len(raw)), ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        return ""
+    try:
+        return ctypes.string_at(out.pbData, out.cbData).decode("utf-8")
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
 
 
 def load_settings() -> dict:
@@ -415,27 +470,492 @@ class CameraPreviewDialog(QDialog):
         self.canvas.setPixmap(pixmap)
 
 
-class PlanPreviewDialog(QDialog):
-    def __init__(self, title: str, plan: dict, transcript: str, parent=None):
+def _media_files(directory: Path, extensions: set[str]) -> list[str]:
+    return sorted(
+        (file.name for file in directory.iterdir()
+         if file.is_file() and not file.name.startswith(".") and file.suffix.lower() in extensions),
+        key=str.casefold,
+    )
+
+
+def _import_media(parent: QWidget, directory: Path, extensions: set[str], title: str) -> list[str]:
+    filters = " ".join(f"*{ext}" for ext in sorted(extensions))
+    paths, _ = QFileDialog.getOpenFileNames(parent, title, str(Path.home()), f"Fichiers compatibles ({filters})")
+    imported = []
+    errors = []
+    for path in paths:
+        source = Path(path)
+        if not source.is_file() or source.suffix.lower() not in extensions:
+            errors.append(f"{source.name} : fichier introuvable ou format non pris en charge.")
+            continue
+        try:
+            target = directory / source.name
+            if source.resolve() == target.resolve():
+                imported.append(target.name)
+                continue
+            index = 2
+            while target.exists():
+                target = directory / f"{source.stem} ({index}){source.suffix}"
+                index += 1
+            shutil.copy2(source, target)
+            imported.append(target.name)
+        except OSError as exc:
+            errors.append(f"{source.name} : {exc}")
+    if errors:
+        QMessageBox.warning(parent, APP_NAME, "Certains fichiers n'ont pas pu être ajoutés :\n" + "\n".join(errors))
+    return imported
+
+
+class MemeLibraryDialog(QDialog):
+    def __init__(self, selected: list[str] | None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Vérifier le plan de montage")
-        self.resize(600, 500)
+        self.setWindowTitle("Choisir mes mèmes")
+        self.resize(540, 450)
+        layout = QVBoxLayout(self)
+        help_label = QLabel(
+            "Ajoute tes images ou vidéos, puis coche celles que l'IA peut utiliser. "
+            "Elle choisit seulement si un mème convient au moment. Les recherches en ligne restent possibles."
+        )
+        help_label.setWordWrap(True)
+        layout.addWidget(help_label)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Mèmes autorisés pour le montage")
+        layout.addWidget(self.list)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        add = QPushButton("Ajouter des mèmes…")
+        add.clicked.connect(self._add)
+        show = QPushButton("Ouvrir le mème sélectionné")
+        show.clicked.connect(self._open_selected)
+        row.addWidget(add)
+        row.addWidget(show)
+        layout.addLayout(row)
+        buttons = QHBoxLayout()
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        confirm = QPushButton("Utiliser cette sélection")
+        confirm.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        layout.addLayout(buttons)
+        self.list.itemChanged.connect(self._update_status)
+        for name in _media_files(pipeline.MEMES_DIR, MEME_EXTENSIONS):
+            self._add_item(name, selected is None or name in selected)
+        self._update_status()
+
+    def _add_item(self, name: str, checked: bool) -> None:
+        item = QListWidgetItem(name)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self.list.addItem(item)
+
+    def _add(self) -> None:
+        names = _import_media(self, pipeline.MEMES_DIR, MEME_EXTENSIONS, "Ajouter des mèmes")
+        existing = {self.list.item(i).text(): self.list.item(i) for i in range(self.list.count())}
+        for name in names:
+            if name in existing:
+                existing[name].setCheckState(Qt.Checked)
+            else:
+                self._add_item(name, True)
+        self._update_status()
+
+    def _open_selected(self) -> None:
+        item = self.list.currentItem()
+        if item is None:
+            QMessageBox.information(self, APP_NAME, "Sélectionne d'abord un mème dans la liste.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(pipeline.MEMES_DIR / item.text()))):
+            QMessageBox.warning(self, APP_NAME, "Impossible d'ouvrir ce mème avec les applications de ce PC.")
+
+    def _update_status(self) -> None:
+        count = len(self.selected_names())
+        self.status.setText(f"{count} mème(s) autorisé(s)." if self.list.count()
+                            else "Aucun mème ajouté. Tu peux en ajouter ou laisser l'IA chercher en ligne.")
+
+    def selected_names(self) -> list[str]:
+        return [self.list.item(i).text() for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+
+def _preview_source_time(cuts: list[dict], final_time: float) -> tuple[int, float]:
+    offset = 0.0
+    for index, cut in enumerate(cuts):
+        length = float(cut["end"]) - float(cut["start"])
+        if final_time < offset + length or index == len(cuts) - 1:
+            return index, float(cut["start"]) + max(0.0, min(final_time - offset, length))
+        offset += length
+    raise ValueError("Aucun segment à prévisualiser.")
+
+
+class VideoPreviewCanvas(QWidget):
+    moved = Signal(object, float, float)
+    selected = Signal(object)
+
+    def __init__(self, cfg: dict, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.frame = QImage()
+        self.images = {}
+        self.layers = []
+        self.selected_key = None
+        self._drag_key = None
+        self._drag_offset = None
+        self.setMinimumSize(220, 320)
+        self.setAccessibleName("Aperçu du clip. Fais glisser le mème pour le déplacer.")
+
+    def set_frame(self, frame) -> None:
+        image = frame.toImage()
+        if not image.isNull():
+            self.frame = image
+            self.update()
+
+    def set_layers(self, layers: list[dict], selected_key) -> None:
+        for layer in layers:
+            name = layer["name"]
+            if name in self.images:
+                continue
+            image = QImage()
+            path = pipeline.MEMES_DIR / name
+            if name and Path(name).name == name and path.is_file():
+                image = QImage(str(path))
+                if image.isNull():
+                    try:
+                        with pipeline.av.open(str(path)) as container:
+                            frame = next(container.decode(video=0))
+                            rgb = frame.to_ndarray(format="rgb24")
+                            image = QImage(rgb.data, frame.width, frame.height,
+                                           rgb.strides[0], QImage.Format_RGB888).copy()
+                    except (OSError, pipeline.av.error.FFmpegError, StopIteration, IndexError):
+                        pass
+            self.images[name] = image
+        self.layers = layers
+        self.selected_key = selected_key
+        self.update()
+
+    def _canvas_rect(self) -> QRectF:
+        height = min(float(self.height()), float(self.width()) * 1920 / 1080)
+        width = height * 1080 / 1920
+        return QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
+
+    @staticmethod
+    def _draw_cover(painter: QPainter, image: QImage, target: QRectF, source: QRectF) -> None:
+        ratio = max(target.width() / source.width(), target.height() / source.height())
+        w, h = target.width() / ratio, target.height() / ratio
+        cropped = QRectF(source.center().x() - w / 2, source.center().y() - h / 2, w, h)
+        painter.drawImage(target, image, cropped)
+
+    def _meme_rect(self, canvas: QRectF, layer: dict) -> QRectF:
+        image = self.images[layer["name"]]
+        if image.isNull():
+            width, height = canvas.width() * 2 / 3, canvas.height() * 0.2
+        else:
+            scale = min(canvas.width() * 2 / 3 / image.width(),
+                        canvas.height() * 540 / 1920 / image.height())
+            width, height = image.width() * scale, image.height() * scale
+        free_x, free_y = canvas.width() - width, canvas.height() - height
+        if layer["position_xy"] is not None:
+            x, y = layer["position_xy"]["x"], layer["position_xy"]["y"]
+        else:
+            preset = layer["preset"]
+            margin_x = canvas.width() * 60 / 1080 / free_x if free_x else 0
+            margin_y = canvas.height() * 100 / 1920 / free_y if free_y else 0
+            x = 0.5 if preset == "center" else (margin_x if preset.endswith("left") else 1 - margin_x)
+            y = 0.5 if preset.startswith("center") else (margin_y if preset.startswith("top") else 1 - margin_y)
+        return QRectF(canvas.left() + free_x * x, canvas.top() + free_y * y, width, height)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor("#090e1b"))
+        canvas = self._canvas_rect()
+        painter.fillRect(canvas, QColor("#101833"))
+        if not self.frame.isNull():
+            image = self.frame
+            source = QRectF(0, 0, image.width(), image.height())
+            if self.cfg.get("mode") == "gaming":
+                def crop(prefix: str, defaults: tuple[int, int, int, int]) -> QRectF:
+                    x = max(0, min(int(self.cfg.get(prefix + "_x", defaults[0])), 1904))
+                    y = max(0, min(int(self.cfg.get(prefix + "_y", defaults[1])), 1064))
+                    w = max(16, min(int(self.cfg.get(prefix + "_w", defaults[2])), 1920 - x))
+                    h = max(16, min(int(self.cfg.get(prefix + "_h", defaults[3])), 1080 - y))
+                    return QRectF(image.width() * x / 1920, image.height() * y / 1080,
+                                  image.width() * w / 1920, image.height() * h / 1080)
+                camera = crop("cam", (1320, 800, 330, 280))
+                game = crop("game", (0, 0, 1920, 1080)) if self.cfg.get("game_custom") else source
+                cam_height = canvas.height() * 624 / 1920
+                self._draw_cover(painter, image, QRectF(canvas.x(), canvas.y(), canvas.width(), cam_height), camera)
+                self._draw_cover(painter, image, QRectF(canvas.x(), canvas.y() + cam_height,
+                                                        canvas.width(), canvas.height() - cam_height), game)
+            else:
+                self._draw_cover(painter, image, canvas, source)
+        for layer in self.layers:
+            image = self.images[layer["name"]]
+            rect = self._meme_rect(canvas, layer)
+            if image.isNull():
+                painter.fillRect(rect, QColor("#4338ca"))
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(rect.adjusted(4, 4, -4, -4), Qt.AlignCenter | Qt.TextWordWrap,
+                                 "Aperçu indisponible\n" + layer["name"])
+            else:
+                painter.drawImage(rect, image)
+            if layer["key"] == self.selected_key:
+                painter.setPen(QPen(QColor("#22d3ee"), 2, Qt.DashLine))
+                painter.drawRect(rect)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton:
+            for layer in reversed(self.layers):
+                rect = self._meme_rect(self._canvas_rect(), layer)
+                if rect.contains(event.position()):
+                    self._drag_key = layer["key"]
+                    self._drag_offset = event.position() - rect.topLeft()
+                    self.selected.emit(self._drag_key)
+                    event.accept()
+                    return
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._drag_offset is None:
+            return
+        layer = next((item for item in self.layers if item["key"] == self._drag_key), None)
+        if layer is None:
+            return
+        canvas = self._canvas_rect()
+        rect = self._meme_rect(canvas, layer)
+        x = (event.position().x() - self._drag_offset.x() - canvas.left()) / (canvas.width() - rect.width())
+        y = (event.position().y() - self._drag_offset.y() - canvas.top()) / (canvas.height() - rect.height())
+        position = {"x": max(0.0, min(1.0, x)), "y": max(0.0, min(1.0, y))}
+        layer["position_xy"] = position
+        self.moved.emit(self._drag_key, position["x"], position["y"])
+        self.update()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_offset = None
+        self._drag_key = None
+
+
+class MemeTimeline(QWidget):
+    seek = Signal(float)
+    selected = Signal(object)
+    auto_moved = Signal(int, float)
+
+    def __init__(self, duration: float, cuts: list[dict], parent=None):
+        super().__init__(parent)
+        self.duration = duration
+        self.cuts = cuts
+        self.placements = []
+        self.auto_items = []
+        self.current_time = 0.0
+        self.dragging = None
+        self.drag_offset = 0.0
+        self.resizing = False
+        self.setMinimumHeight(78)
+        self.setAccessibleName("Timeline : clique pour te déplacer ou glisse un mème.")
+
+    def _x(self, time: float) -> float:
+        return 12 + max(0.0, min(self.duration, time)) / max(self.duration, 0.001) * max(1, self.width() - 24)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#0e1426"))
+        painter.setPen(QColor("#aab4d4"))
+        painter.drawText(12, 17, "VIDÉO")
+        painter.drawText(12, 48, "MÈMES")
+        offset = 0.0
+        for cut in self.cuts:
+            length = float(cut["end"]) - float(cut["start"])
+            painter.fillRect(QRectF(self._x(offset), 20, max(1, self._x(offset + length) - self._x(offset) - 2), 14),
+                             QColor("#4f46e5"))
+            offset += length
+        for placement in self.placements:
+            x = self._x(placement.time.value())
+            w = max(8, self._x(placement.time.value() + placement.duration.value()) - x)
+            painter.fillRect(QRectF(x, 51, w, 18), QColor("#0891b2"))
+        for index, start, duration in self.auto_items:
+            x = self._x(start)
+            w = max(8, self._x(start + duration) - x)
+            painter.fillRect(QRectF(x, 51, w, 18), QColor("#a855f7"))
+        painter.setPen(QPen(QColor("#ffffff"), 2))
+        painter.drawLine(int(self._x(self.current_time)), 0, int(self._x(self.current_time)), self.height())
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.LeftButton:
+            return
+        t = max(0.0, min(self.duration, (event.position().x() - 12) / max(1, self.width() - 24) * self.duration))
+        if 48 <= event.position().y() <= 72:
+            for placement in reversed(self.placements):
+                if placement.time.value() <= t <= placement.time.value() + placement.duration.value():
+                    self.dragging = placement
+                    self.drag_offset = t - placement.time.value()
+                    self.resizing = abs(event.position().x() - self._x(
+                        placement.time.value() + placement.duration.value())) <= 6
+                    self.selected.emit(placement)
+                    return
+            for index, start, duration in reversed(self.auto_items):
+                if start <= t <= start + duration:
+                    self.dragging = index
+                    self.drag_offset = t - start
+                    self.selected.emit(index)
+                    return
+        self.seek.emit(t)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.dragging is not None:
+            t = (event.position().x() - 12) / max(1, self.width() - 24) * self.duration
+            if isinstance(self.dragging, int):
+                self.auto_moved.emit(self.dragging, max(0.0, t - self.drag_offset))
+            elif self.resizing:
+                self.dragging.duration.setValue(max(0.3, t - self.dragging.time.value()))
+            else:
+                self.dragging.time.setValue(max(0.0, t - self.drag_offset))
+                self.seek.emit(self.dragging.time.value())
+            self.update()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self.dragging = None
+        self.resizing = False
+
+
+class MemePlacement(QGroupBox):
+    def __init__(self, cuts: list[dict], parent=None):
+        super().__init__("Mème personnel", parent)
+        self.cuts = cuts
+        self.position_xy = None
+        form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        self.meme = QComboBox()
+        self.meme.setAccessibleName("Mème à afficher")
+        self._refresh_memes()
+        form.addRow("Mème", self.meme)
+        add = QPushButton("Importer un mème…")
+        add.clicked.connect(self._import)
+        form.addRow("", add)
+        self.time = QDoubleSpinBox()
+        self.time.setRange(0, sum(float(c["end"]) - float(c["start"]) for c in cuts))
+        self.time.setDecimals(2)
+        self.time.setSingleStep(0.5)
+        self.time.setSuffix(" s")
+        form.addRow("Début dans le clip final", self.time)
+        self.duration = QDoubleSpinBox()
+        self.duration.setRange(0.3, 60)
+        self.duration.setDecimals(2)
+        self.duration.setSingleStep(0.5)
+        self.duration.setSuffix(" s")
+        first_length = float(cuts[0]["end"]) - float(cuts[0]["start"]) if cuts else 0
+        self.duration.setValue(max(0.3, min(2.0, first_length)))
+        form.addRow("Durée", self.duration)
+        self.position = QComboBox()
+        for label, value in (("En bas à droite", "bottom_right"), ("En bas à gauche", "bottom_left"),
+                             ("En haut à droite", "top_right"), ("En haut à gauche", "top_left"),
+                             ("Au centre", "center")):
+            self.position.addItem(label, value)
+        self.position.currentIndexChanged.connect(self._reset_position)
+        form.addRow("Position à l'écran", self.position)
+
+    def _reset_position(self) -> None:
+        self.position_xy = None
+
+    def _refresh_memes(self, selected: str = "") -> None:
+        self.meme.clear()
+        self.meme.addItem("Choisir un mème…", "")
+        for name in _media_files(pipeline.MEMES_DIR, MEME_EXTENSIONS):
+            self.meme.addItem(name, name)
+        self.meme.setCurrentIndex(max(0, self.meme.findData(selected)))
+
+    def _import(self) -> None:
+        names = _import_media(self, pipeline.MEMES_DIR, MEME_EXTENSIONS, "Importer un mème")
+        if names:
+            self._refresh_memes(names[0])
+
+    def overlay(self) -> dict:
+        name = self.meme.currentData()
+        if not name or not (pipeline.MEMES_DIR / name).is_file():
+            raise ValueError("Choisis un mème disponible ou importe-en un.")
+        time, duration = self.time.value(), self.duration.value()
+        total = sum(float(cut["end"]) - float(cut["start"]) for cut in self.cuts)
+        if time >= total:
+            raise ValueError("Choisis un début avant la fin du clip.")
+        if time + duration > total + 0.001:
+            raise ValueError("Le mème dépasse la fin du clip. Réduis sa durée ou choisis un autre moment.")
+        _, source_time = _preview_source_time(self.cuts, time)
+        result = {"time": source_time, "timeline_time": time, "duration": duration,
+                  "position": self.position.currentData(), "meme_file": name,
+                  "search_meme_query": "", "sfx_file": ""}
+        if self.position_xy is not None:
+            result["position_xy"] = dict(self.position_xy)
+        return result
+
+
+class PlanPreviewDialog(QDialog):
+    def __init__(self, title: str, plan: dict, transcript: str, parent=None, *, manual_memes: bool = False,
+                 source_video: Path | None = None, clip: dict | None = None, cfg: dict | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Studio de montage — vérifier le clip")
+        self.resize(1100, 780)
         self.plan = plan
+        self.manual_memes = manual_memes
+        self.cuts = plan.get("cuts_to_keep", [])
+        self.duration = sum(float(c["end"]) - float(c["start"]) for c in self.cuts)
+        self.clip_start = float((clip or {}).get("start_time", 0))
+        self.cut_index = 0
+        self.playhead = 0.0
+        self.selected_placement = None
+        self.auto_positions = {}
+        self.auto_times = {}
+        self.auto_durations = {}
+        self.auto_index = None
+        self.player = None
+        self.audio = None
+        self.video_sink = None
+        self.preview_timeout = None
+        self._priming = False
+        self._media_initialized = False
+        self._closed = False
         layout = QVBoxLayout(self)
         heading = QLabel(title)
         heading.setWordWrap(True)
         layout.addWidget(heading)
-        cuts = ", ".join(f"{cut.get('start', '?')}–{cut.get('end', '?')} s"
-                         for cut in plan.get("cuts_to_keep", []))
-        summary = QLabel(f"Ton : {plan.get('clip_tone', 'neutral')} | Segments conservés : {cuts or 'aucun'}")
-        summary.setWordWrap(True)
-        layout.addWidget(summary)
-        layout.addWidget(QLabel("Transcription source (les sous-titres suivent les coupes) :"))
-        text = QPlainTextEdit()
-        text.setReadOnly(True)
-        text.setPlainText(transcript)
-        layout.addWidget(text)
-
+        main = QHBoxLayout()
+        layout.addLayout(main, 1)
+        editor = QVBoxLayout()
+        main.addLayout(editor, 3)
+        self.canvas = VideoPreviewCanvas(cfg or {}, self)
+        self.canvas.moved.connect(self._move_meme)
+        self.canvas.selected.connect(self._select_from_canvas)
+        editor.addWidget(self.canvas, 1)
+        playback = QHBoxLayout()
+        self.play_button = QPushButton("Lire")
+        self.play_button.clicked.connect(self._toggle_playback)
+        self.play_button.setEnabled(False)
+        playback.addWidget(self.play_button)
+        self.time_label = QLabel(f"0.00 / {self.duration:.2f} s")
+        playback.addWidget(self.time_label)
+        self.scrubber = QSlider(Qt.Horizontal)
+        self.scrubber.setRange(0, max(0, int(self.duration * 1000)))
+        self.scrubber.setAccessibleName("Position de lecture du clip final")
+        self.scrubber.valueChanged.connect(lambda value: self._seek(value / 1000))
+        playback.addWidget(self.scrubber, 1)
+        editor.addLayout(playback)
+        self.timeline = MemeTimeline(self.duration, self.cuts, self)
+        self.timeline.seek.connect(self._seek)
+        self.timeline.selected.connect(self._select_placement)
+        self.timeline.auto_moved.connect(self._move_auto_time)
+        editor.addWidget(self.timeline)
+        help_label = QLabel(
+            "Clique sur la timeline pour naviguer. Glisse un mème sur l'image pour le placer "
+            "et sur la piste MÈMES pour changer son moment."
+        )
+        help_label.setWordWrap(True)
+        editor.addWidget(help_label)
+        self.preview_status = QLabel(
+            "Aperçu du cadrage et du son source. Les zooms, transitions, sous-titres, musiques et bruitages "
+            "sont appliqués au rendu final ; les mèmes animés sont montrés en image fixe."
+        )
+        self.preview_status.setWordWrap(True)
+        editor.addWidget(self.preview_status)
+        side = QVBoxLayout()
+        main.addLayout(side, 2)
         overlays_box = QGroupBox("Mèmes et bruitages")
         overlays_layout = QVBoxLayout(overlays_box)
         self.choices = []
@@ -448,6 +968,7 @@ class PlanPreviewDialog(QDialog):
                 if check:
                     check.setChecked(True)
                     overlays_layout.addWidget(check)
+                    check.toggled.connect(self._update_canvas)
             self.choices.append((meme_check, sfx_check))
         self.music_check = None
         if plan.get("music_file"):
@@ -456,30 +977,323 @@ class PlanPreviewDialog(QDialog):
             overlays_layout.addWidget(self.music_check)
         if not self.choices:
             overlays_layout.addWidget(QLabel("Aucun mème ou bruitage prévu."))
-        layout.addWidget(overlays_box)
+        side.addWidget(overlays_box)
+        self.placements = []
+        self.removed_placements = []
+        if manual_memes:
+            manual_box = QGroupBox("Tes mèmes pour ce clip")
+            manual_layout = QVBoxLayout(manual_box)
+            hint = QLabel(
+                "Ajoute un mème, choisis son fichier et déplace-le sur l'aperçu. "
+                "Glisse le bord droit de sa barre pour changer sa durée."
+            )
+            hint.setWordWrap(True)
+            manual_layout.addWidget(hint)
+            scroll = QScrollArea()
+            scroll.setObjectName("editorScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            content = QWidget()
+            content.setObjectName("editorContent")
+            self.placements_layout = QVBoxLayout(content)
+            self.placements_layout.addStretch()
+            scroll.setWidget(content)
+            manual_layout.addWidget(scroll, 1)
+            add = QPushButton("Ajouter un mème à ce clip")
+            add.clicked.connect(self._add_placement)
+            manual_layout.addWidget(add)
+            side.addWidget(manual_box, 1)
+        else:
+            side.addStretch(1)
+        self._update_canvas()
+        if source_video is not None and source_video.is_file() and self.cuts and QMediaPlayer is not None:
+            self.player = QMediaPlayer(self)
+            self.audio = QAudioOutput(self)
+            self.video_sink = QVideoSink(self)
+            self.player.setAudioOutput(self.audio)
+            self.player.setVideoOutput(self.video_sink)
+            self.video_sink.videoFrameChanged.connect(self._video_frame)
+            self.player.positionChanged.connect(self._player_position)
+            self.player.mediaStatusChanged.connect(self._media_status)
+            self.player.errorOccurred.connect(self._media_error)
+            self.player.setSource(QUrl.fromLocalFile(str(source_video)))
+            self.preview_timeout = QTimer(self)
+            self.preview_timeout.setSingleShot(True)
+            self.preview_timeout.timeout.connect(self._preview_timeout)
+            self.preview_timeout.start(10000)
+        else:
+            if QMediaPlayer is None:
+                self.preview_status.setText(
+                    "Aperçu vidéo indisponible : le module Qt Multimedia est absent. "
+                    "Installe les dépendances du projet avec pip install -r requirements.txt."
+                )
+            else:
+                self.preview_status.setText("Aperçu vidéo indisponible : la source ou les segments sont introuvables.")
         buttons = QHBoxLayout()
         cancel = QPushButton("Annuler le montage")
         cancel.clicked.connect(self.reject)
         confirm = QPushButton("Continuer le rendu")
-        confirm.clicked.connect(self.accept)
+        confirm.clicked.connect(self._confirm)
         buttons.addWidget(cancel)
         buttons.addWidget(confirm)
         layout.addLayout(buttons)
 
+    def _add_placement(self) -> None:
+        if self.duration < 0.3:
+            QMessageBox.warning(self, APP_NAME, "Le clip est trop court pour ajouter un mème.")
+            return
+        placement = MemePlacement(self.cuts, self)
+        placement.time.setValue(min(self.playhead, max(0.0, self.duration - 0.3)))
+        placement.duration.setValue(min(2.0, self.duration - placement.time.value()))
+        remove = QPushButton("Retirer ce mème")
+        remove.clicked.connect(lambda: self._remove_placement(placement))
+        placement.layout().addRow("", remove)
+        select = QPushButton("Sélectionner et placer")
+        select.clicked.connect(lambda: self._select_placement(placement))
+        placement.layout().addRow("", select)
+        self.placements_layout.insertWidget(len(self.placements), placement)
+        self.placements.append(placement)
+        self.timeline.placements = self.placements
+        for signal in (placement.duration.valueChanged, placement.position.currentIndexChanged):
+            signal.connect(lambda *args, p=placement: self._placement_changed(p))
+        placement.meme.currentIndexChanged.connect(lambda value, p=placement: self._meme_changed(p))
+        placement.time.valueChanged.connect(lambda value, p=placement: self._placement_time_changed(p))
+        self._select_placement(placement)
+
+    def _remove_placement(self, placement: MemePlacement) -> None:
+        self.placements.remove(placement)
+        self.placements_layout.removeWidget(placement)
+        placement.hide()
+        self.removed_placements.append(placement)
+        if self.selected_placement is placement:
+            self.selected_placement = None
+        self.timeline.update()
+        self._update_canvas()
+
+    def _select_placement(self, placement) -> None:
+        if isinstance(placement, int):
+            self.selected_placement = None
+            self.auto_index = placement
+            for index, start, _ in self.timeline.auto_items:
+                if index == placement:
+                    self._seek(start)
+                    break
+        else:
+            self.selected_placement = placement
+            self.auto_index = None
+            self._seek(placement.time.value())
+        self._update_canvas()
+
+    def _select_from_canvas(self, key) -> None:
+        if isinstance(key, int):
+            self.auto_index = key
+            self.selected_placement = None
+        else:
+            self.selected_placement = key
+            self.auto_index = None
+        self._update_canvas()
+
+    def _placement_changed(self, placement: MemePlacement) -> None:
+        self.selected_placement = placement
+        self.timeline.update()
+        self._update_canvas()
+
+    def _meme_changed(self, placement: MemePlacement) -> None:
+        self.canvas.images.pop(placement.meme.currentData(), None)
+        self._placement_changed(placement)
+
+    def _placement_time_changed(self, placement: MemePlacement) -> None:
+        self.selected_placement = placement
+        self._seek(placement.time.value())
+
+    def _update_canvas(self, *_args) -> None:
+        layers = []
+        auto_items = []
+        for index, (overlay, (meme_check, _)) in enumerate(zip(self.plan.get("overlays", []), self.choices)):
+            if not meme_check or not meme_check.isChecked():
+                continue
+            start = float(overlay.get("time", 0))
+            mapped = pipeline._map_interval_to_cuts(start, start + max(0.3, float(overlay.get("duration", 2))),
+                                                    self.cuts)
+            if not mapped or not any(float(c["start"]) <= start < float(c["end"]) for c in self.cuts):
+                continue
+            final_start = self.auto_times.get(index, float(overlay.get("timeline_time", mapped[0][0])))
+            duration = self.auto_durations.get(
+                index, float(overlay.get("duration", 2)) if "timeline_time" in overlay
+                else mapped[0][1] - mapped[0][0])
+            auto_items.append((index, final_start, duration))
+            if final_start <= self.playhead < final_start + duration:
+                layers.append({"key": index, "name": overlay.get("meme_file") or overlay.get("search_meme_query", ""),
+                               "preset": overlay.get("position", "bottom_right"),
+                               "position_xy": self.auto_positions.get(index, overlay.get("position_xy"))})
+        for placement in self.placements:
+            name = placement.meme.currentData() or ""
+            if name and placement.time.value() <= self.playhead < placement.time.value() + placement.duration.value():
+                layers.append({"key": placement, "name": name, "preset": placement.position.currentData(),
+                               "position_xy": placement.position_xy})
+        self.timeline.auto_items = auto_items
+        self.timeline.update()
+        selected = self.selected_placement if self.selected_placement is not None else self.auto_index
+        self.canvas.set_layers(layers, selected)
+
+    def _move_meme(self, key, x: float, y: float) -> None:
+        if isinstance(key, int):
+            self.auto_positions[key] = {"x": x, "y": y}
+        else:
+            key.position_xy = {"x": x, "y": y}
+
+    def _move_auto_time(self, index: int, time: float) -> None:
+        item = next((item for item in self.timeline.auto_items if item[0] == index), None)
+        if item is None:
+            return
+        duration = max(0.3, item[2])
+        if duration > self.duration:
+            self.preview_status.setText("Ce clip est trop court pour déplacer le mème.")
+            return
+        self.auto_times[index] = max(0.0, min(time, max(0.0, self.duration - duration)))
+        self.auto_durations[index] = duration
+        self._seek(self.auto_times[index])
+
+    def _seek(self, seconds: float) -> None:
+        if not self.cuts or self.duration <= 0:
+            return
+        self.playhead = max(0.0, min(seconds, max(0.0, self.duration - 0.001)))
+        self.cut_index, source_time = _preview_source_time(self.cuts, self.playhead)
+        self._update_playhead()
+        if self.player:
+            self.player.setPosition(round((self.clip_start + source_time) * 1000))
+
+    def _update_playhead(self) -> None:
+        self.time_label.setText(f"{self.playhead:.2f} / {self.duration:.2f} s")
+        blocked = self.scrubber.blockSignals(True)
+        self.scrubber.setValue(round(self.playhead * 1000))
+        self.scrubber.blockSignals(blocked)
+        self.timeline.current_time = self.playhead
+        self.timeline.update()
+        self._update_canvas()
+
+    def _toggle_playback(self) -> None:
+        if not self.player:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+            self.play_button.setText("Lire")
+        else:
+            if self.playhead >= self.duration:
+                self._seek(0.0)
+            self.player.play()
+            self.play_button.setText("Pause")
+
+    def _media_status(self, status) -> None:
+        if status == QMediaPlayer.LoadedMedia and not self._media_initialized:
+            self._media_initialized = True
+            QTimer.singleShot(0, self._prime_player)
+        elif status == QMediaPlayer.EndOfMedia:
+            self.play_button.setText("Lire")
+
+    def _prime_player(self) -> None:
+        if not self._closed and self.player and self.audio:
+            self._priming = True
+            self.audio.setMuted(True)
+            self._seek(self.playhead)
+            self.player.play()
+
+    def _video_frame(self, frame) -> None:
+        self.canvas.set_frame(frame)
+        if self._priming and not self.canvas.frame.isNull():
+            self._priming = False
+            QTimer.singleShot(0, self._finish_prime)
+
+    def _finish_prime(self) -> None:
+        if not self._closed and self.player and self.audio:
+            self.player.pause()
+            self._seek(0)
+            self.audio.setMuted(False)
+            self.play_button.setEnabled(True)
+            if self.preview_timeout:
+                self.preview_timeout.stop()
+
+    def _preview_timeout(self) -> None:
+        if not self._closed and not self.play_button.isEnabled() and self.player:
+            self._priming = False
+            self.player.stop()
+            self.preview_status.setText("L'aperçu vidéo ne répond pas. Tu peux annuler ou continuer sans aperçu.")
+
+    def _media_error(self, error, message: str) -> None:
+        self.preview_status.setText(f"Lecture de l'aperçu impossible : {message or str(error)}")
+        self.play_button.setEnabled(False)
+
+    def _player_position(self, milliseconds: int) -> None:
+        if not self.cuts or not self.player:
+            return
+        cut = self.cuts[self.cut_index]
+        source_time = milliseconds / 1000 - self.clip_start
+        start, end = float(cut["start"]), float(cut["end"])
+        if source_time < start - 0.25:
+            return
+        if source_time >= end:
+            if self.cut_index + 1 < len(self.cuts):
+                next_time = sum(float(c["end"]) - float(c["start"]) for c in self.cuts[:self.cut_index + 1])
+                self._seek(next_time)
+            else:
+                self.play_button.setText("Lire")
+                self.playhead = self.duration
+                self._update_playhead()
+                QTimer.singleShot(0, self._pause_final)
+            return
+        offset = sum(float(c["end"]) - float(c["start"]) for c in self.cuts[:self.cut_index])
+        self.playhead = offset + max(0.0, source_time - start)
+        self._update_playhead()
+
+    def _pause_final(self) -> None:
+        if not self._closed and self.player and self.playhead >= self.duration:
+            self.player.pause()
+
+    def _confirm(self) -> None:
+        try:
+            for placement in self.placements:
+                placement.overlay()
+        except ValueError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+        self.accept()
+
     def selected_plan(self) -> dict:
         plan = dict(self.plan)
         plan["overlays"] = []
-        for overlay, (meme_check, sfx_check) in zip(self.plan.get("overlays", []), self.choices):
+        moved_memes = []
+        for index, (overlay, (meme_check, sfx_check)) in enumerate(zip(self.plan.get("overlays", []), self.choices)):
             selected = dict(overlay)
             if meme_check and not meme_check.isChecked():
                 selected["meme_file"] = ""
                 selected["search_meme_query"] = ""
             if sfx_check and not sfx_check.isChecked():
                 selected["sfx_file"] = ""
+            if index in self.auto_positions:
+                selected["position_xy"] = dict(self.auto_positions[index])
+            if index in self.auto_times and meme_check and meme_check.isChecked():
+                moved = dict(selected)
+                moved["sfx_file"] = ""
+                moved["timeline_time"] = self.auto_times[index]
+                moved["duration"] = self.auto_durations[index]
+                _, moved["time"] = _preview_source_time(self.cuts, moved["timeline_time"])
+                moved_memes.append(moved)
+                selected["meme_file"] = ""
+                selected["search_meme_query"] = ""
             plan["overlays"].append(selected)
         if self.music_check and not self.music_check.isChecked():
             plan["music_file"] = ""
+        plan["overlays"].extend(moved_memes)
+        plan["overlays"].extend(placement.overlay() for placement in self.placements)
         return plan
+
+    def done(self, result: int) -> None:
+        self._closed = True
+        if self.preview_timeout:
+            self.preview_timeout.stop()
+        if self.player:
+            self.player.stop()
+        super().done(result)
 
 
 class Worker(QObject):
@@ -498,6 +1312,7 @@ class Worker(QObject):
         self._low_potential_ack = threading.Event()
         self._preview_ack = threading.Event()
         self._preview_plan = None
+        self._preview_clip = None
 
     def cancel(self) -> None:
         self._cancel = True
@@ -650,27 +1465,52 @@ class Worker(QObject):
                 title = clip.get("hook_title", clip_id)
                 self.log.emit(f"[{i + 1}/{len(clips)}] Préparation du plan de montage : {clip_id} — {title}")
                 assets = pipeline.get_available_assets()
+                selected_memes = cfg.get("selected_memes")
+                if selected_memes is not None:
+                    assets["available_memes"] = [
+                        name for name in assets["available_memes"] if name in selected_memes
+                    ]
                 if cfg.get("background_music", False):
-                    assets["available_music"] = sorted(
-                        file.name for file in pipeline.MUSIC_DIR.iterdir()
-                        if file.is_file() and not file.name.startswith(".")
-                        and file.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
-                    )
+                    assets["available_music"] = _media_files(pipeline.MUSIC_DIR, MUSIC_EXTENSIONS)
                     if not assets["available_music"]:
-                        raise ValueError(f"Aucune musique disponible dans {pipeline.MUSIC_DIR}.")
+                        raise ValueError("Aucune musique disponible. Ajoute une musique dans l'application.")
+                    chosen_music = cfg.get("selected_music", "")
+                    if chosen_music and chosen_music not in assets["available_music"]:
+                        raise ValueError(f"Musique choisie introuvable : {chosen_music}")
+                manual_memes = cfg.get("manual_memes", False) and not cfg.get("disable_memes", False)
                 plan = pipeline.run_agent_2(
                     clip, words, assets,
                     used_assets=used_assets,
                     llm_client=llm_client, model_name=cfg["model"],
+                    **({"disable_memes": True} if cfg.get("disable_memes", False) or manual_memes else {}),
                 )
+                if selected_memes is not None:
+                    for overlay in plan.get("overlays", []):
+                        if overlay.get("meme_file") and overlay["meme_file"] not in assets["available_memes"]:
+                            self.log.emit(f"Mème non autorisé ignoré : {overlay['meme_file']}")
+                            overlay["meme_file"] = ""
+                if cfg.get("background_music", False) and cfg.get("selected_music"):
+                    plan["music_file"] = cfg["selected_music"]
                 if gaming and (clip.get("action_start_time") is not None or clip.get("protected_game_event")):
                     plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
                     plan["crossfades"] = []
-                if cfg.get("preview_plan", False):
-                    transcript = " ".join(
-                        word["word"].strip() for word in words
-                        if word["end"] >= clip["start_time"] and word["start"] <= clip["end_time"]
-                    )
+                if cfg.get("preview_plan", False) or manual_memes:
+                    self._preview_clip = dict(clip)
+                    if manual_memes:
+                        cuts = plan.get("cuts_to_keep")
+                        pipeline.validate_cut_times(cuts, float(clip["end_time"]) - float(clip["start_time"]))
+                        lines = []
+                        for word in words:
+                            intervals = pipeline._map_interval_to_cuts(
+                                float(word["start"]) - float(clip["start_time"]),
+                                float(word["end"]) - float(clip["start_time"]), cuts)
+                            lines.extend(f"{start:.2f} s — {word['word'].strip()}" for start, _ in intervals)
+                        transcript = "\n".join(lines)
+                    else:
+                        transcript = " ".join(
+                            word["word"].strip() for word in words
+                            if word["end"] >= clip["start_time"] and word["start"] <= clip["end_time"]
+                        )
                     plan = self._review_plan(title, plan, transcript)
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -749,9 +1589,9 @@ class MainWindow(QMainWindow):
         form = self._new_form(ai_box)
         saved_provider = self.settings.get("provider", "OpenAI")
         self._provider = saved_provider if saved_provider in PROVIDERS else "OpenAI"
-        self._llm_keys = dict(self.settings.get("llm_keys", {}))
+        self._llm_keys = {name: _unprotect(key) for name, key in self.settings.get("llm_keys", {}).items()}
         if "openai_key" in self.settings and "OpenAI" not in self._llm_keys:
-            self._llm_keys["OpenAI"] = self.settings["openai_key"]
+            self._llm_keys["OpenAI"] = _unprotect(self.settings["openai_key"])
         saved_model = self.settings.get("model", PROVIDERS[self._provider]["models"][0])
         if saved_model in RETIRED_MODELS:
             saved_model = PROVIDERS[self._provider]["models"][0]
@@ -762,7 +1602,7 @@ class MainWindow(QMainWindow):
         self.llm_key = QLineEdit(self._key_for_provider(self._provider))
         self.llm_key.setEchoMode(QLineEdit.Password)
         self.llm_key.setPlaceholderText("Colle ta clé API ici…")
-        self.giphy_key = QLineEdit(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", "")))
+        self.giphy_key = QLineEdit(_unprotect(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", ""))))
         self.giphy_key.setEchoMode(QLineEdit.Password)
         self.giphy_key.setPlaceholderText("Optionnel — pour les GIFs…")
         self.remember = QCheckBox("Mémoriser les clés sur ce PC")
@@ -804,13 +1644,51 @@ class MainWindow(QMainWindow):
         mode_form.addRow("Mode", self.mode)
         self.preview_plan = QCheckBox("Vérifier chaque plan avant le rendu")
         self.preview_plan.setChecked(bool(self.settings.get("preview_plan", False)))
-        self.preview_plan.setToolTip("Affiche les coupes et la transcription, puis permet de désactiver les mèmes et sons.")
+        self.preview_plan.setToolTip("Ouvre le studio vidéo pour vérifier les coupes et ajuster ou retirer les effets.")
         mode_form.addRow("", self.preview_plan)
-        self.background_music = QCheckBox("Ajouter une musique de fond locale")
+        self.disable_memes = QCheckBox("Sans mèmes")
+        self.disable_memes.setChecked(bool(self.settings.get("disable_memes", False)))
+        self.disable_memes.setToolTip("Désactive les mèmes locaux et les recherches en ligne, sans désactiver les bruitages.")
+        mode_form.addRow("", self.disable_memes)
+        self.manual_memes = QCheckBox("Choisir et placer mes mèmes pour chaque clip")
+        self.manual_memes.setChecked(bool(self.settings.get("manual_memes", False)))
+        self.manual_memes.setToolTip(
+            "Avant chaque rendu, choisis tes mèmes, leur moment et leur position. L'IA ne choisit pas de mèmes.")
+        self.manual_memes.setEnabled(not self.disable_memes.isChecked())
+        self.disable_memes.toggled.connect(lambda disabled: self.manual_memes.setEnabled(not disabled))
+        mode_form.addRow("", self.manual_memes)
+        self.selected_memes = self.settings.get("selected_memes")
+        self.memes_button = QPushButton("Choisir mes mèmes…")
+        self.memes_button.clicked.connect(self._choose_memes)
+        self.disable_memes.toggled.connect(lambda disabled: self.memes_button.setEnabled(not disabled))
+        self.memes_button.setEnabled(not self.disable_memes.isChecked())
+        mode_form.addRow("", self.memes_button)
+        self.memes_status = QLabel()
+        self.memes_status.setWordWrap(True)
+        mode_form.addRow("", self.memes_status)
+        self._update_memes_status()
+        self.background_music = QCheckBox("Ajouter une musique de fond")
         self.background_music.setChecked(bool(self.settings.get("background_music", False)))
         self.background_music.setToolTip(
-            "La musique doit se trouver dans assets/music. Utilise uniquement des fichiers que tu as le droit de diffuser.")
+            "Utilise uniquement des musiques que tu as le droit de diffuser.")
         mode_form.addRow("", self.background_music)
+        self.music_choice = QComboBox()
+        self.music_choice.setAccessibleName("Choix de la musique")
+        self._refresh_music_choices(self.settings.get("selected_music", ""))
+        mode_form.addRow("Musique", self.music_choice)
+        self.music_add_button = QPushButton("Ajouter mes musiques…")
+        self.music_add_button.clicked.connect(self._add_music)
+        mode_form.addRow("", self.music_add_button)
+        self.music_listen_button = QPushButton("Écouter la musique choisie")
+        self.music_listen_button.clicked.connect(self._listen_music)
+        mode_form.addRow("", self.music_listen_button)
+        music_hint = QLabel("Choisis une piste ou laisse l'IA décider. Utilise une musique autorisée à la diffusion.")
+        music_hint.setWordWrap(True)
+        mode_form.addRow("", music_hint)
+        self.background_music.toggled.connect(self._update_music_controls)
+        self.music_choice.currentIndexChanged.connect(self._update_music_controls)
+        self.music_choice.currentIndexChanged.connect(self._save_media_settings)
+        self._update_music_controls()
 
         cam_box = QGroupBox("Webcam")
         self.cam_box = cam_box
@@ -1182,6 +2060,59 @@ class MainWindow(QMainWindow):
     def _open(path: Path) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _update_memes_status(self) -> None:
+        if self.selected_memes is None:
+            self.memes_status.setText("Tous les mèmes locaux sont autorisés.")
+        else:
+            self.memes_status.setText(f"{len(self.selected_memes)} mème(s) local(aux) autorisé(s).")
+
+    def _choose_memes(self) -> None:
+        dialog = MemeLibraryDialog(self.selected_memes, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.selected_memes = dialog.selected_names()
+            self._update_memes_status()
+            self._save_media_settings()
+
+    def _refresh_music_choices(self, selected: str = "") -> None:
+        signals_blocked = self.music_choice.blockSignals(True)
+        self.music_choice.clear()
+        self.music_choice.addItem("Laisser l'IA choisir", "")
+        for name in _media_files(pipeline.MUSIC_DIR, MUSIC_EXTENSIONS):
+            self.music_choice.addItem(name, name)
+        index = self.music_choice.findData(selected)
+        if selected and index < 0:
+            self.music_choice.addItem(f"Introuvable : {selected}", selected)
+            index = self.music_choice.count() - 1
+        self.music_choice.setCurrentIndex(max(index, 0))
+        self.music_choice.blockSignals(signals_blocked)
+
+    def _update_music_controls(self, *_args) -> None:
+        enabled = self.background_music.isChecked()
+        self.music_choice.setEnabled(enabled)
+        self.music_add_button.setEnabled(enabled)
+        self.music_listen_button.setEnabled(enabled and bool(self.music_choice.currentData()))
+
+    def _add_music(self) -> None:
+        names = _import_media(self, pipeline.MUSIC_DIR, MUSIC_EXTENSIONS, "Ajouter des musiques")
+        if names:
+            self._refresh_music_choices(names[0])
+            self._update_music_controls()
+            self._save_media_settings()
+
+    def _listen_music(self) -> None:
+        name = self.music_choice.currentData()
+        path = pipeline.MUSIC_DIR / name
+        if not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.warning(self, APP_NAME, "Impossible d'ouvrir cette musique. Vérifie qu'elle existe toujours.")
+
+    def _save_media_settings(self, *_args) -> None:
+        settings = load_settings()
+        settings.update(selected_memes=self.selected_memes, selected_music=self.music_choice.currentData())
+        try:
+            save_settings(settings)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_NAME, f"Impossible d'enregistrer la sélection : {exc}")
+
     def _pick_video(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choisir une VOD", str(pipeline.INPUT_DIR),
                                            "Vidéos (*.mp4 *.mkv *.mov *.webm);;Tous (*.*)")
@@ -1276,6 +2207,14 @@ class MainWindow(QMainWindow):
                 and not Path(self.lol_events_edit.text().strip()).is_file()):
             QMessageBox.warning(self, APP_NAME, "Le fichier d'événements LoL est introuvable.")
             return
+        if self.background_music.isChecked():
+            available_music = _media_files(pipeline.MUSIC_DIR, MUSIC_EXTENSIONS)
+            if not available_music:
+                QMessageBox.warning(self, APP_NAME, "Ajoute une musique ou désactive la musique de fond.")
+                return
+            if self.music_choice.currentData() and self.music_choice.currentData() not in available_music:
+                QMessageBox.warning(self, APP_NAME, "La musique choisie est introuvable. Choisis une autre piste.")
+                return
 
         # Tester la connexion LLM avant de lancer le traitement
         try:
@@ -1308,7 +2247,11 @@ class MainWindow(QMainWindow):
         cfg = {
             "mode": self.mode.currentData(),
             "preview_plan": self.preview_plan.isChecked(),
+            "disable_memes": self.disable_memes.isChecked(),
+            "manual_memes": self.manual_memes.isChecked(),
             "background_music": self.background_music.isChecked(),
+            "selected_memes": self.selected_memes,
+            "selected_music": self.music_choice.currentData(),
             "lol_events_path": self.lol_events_edit.text().strip() if self.mode.currentData() == "gaming" else "",
             "lol_video_start": self.lol_video_start.value(),
             "lol_visual": self.lol_visual.isChecked(),
@@ -1328,7 +2271,8 @@ class MainWindow(QMainWindow):
         keep["remember"] = self.remember.isChecked()
         if self.remember.isChecked():
             self._llm_keys[self._provider] = cfg["llm_key"]
-            keep["llm_keys"], keep["giphy_key"] = dict(self._llm_keys), cfg["giphy_key"]
+            keep["llm_keys"] = {name: _protect(key) for name, key in self._llm_keys.items()}
+            keep["giphy_key"] = _protect(cfg["giphy_key"])
         save_settings(keep)
 
         self.logs.clear()
@@ -1376,7 +2320,12 @@ class MainWindow(QMainWindow):
         worker = self.worker
         selected = None
         try:
-            dialog = PlanPreviewDialog(title, plan, transcript, self)
+            manual_memes = bool(worker and worker.cfg.get("manual_memes") and not worker.cfg.get("disable_memes"))
+            dialog = PlanPreviewDialog(
+                title, plan, transcript, self, manual_memes=manual_memes,
+                source_video=worker.video if worker else None,
+                clip=worker._preview_clip if worker else None, cfg=worker.cfg if worker else None,
+            )
             if dialog.exec() == QDialog.Accepted:
                 selected = dialog.selected_plan()
         finally:

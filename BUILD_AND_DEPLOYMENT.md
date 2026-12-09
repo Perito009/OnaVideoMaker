@@ -1,4 +1,4 @@
-# Build et release Windows — OnaVideoMaker 1.3.0
+# Build et release Windows — OnaVideoMaker 1.4.0
 
 ## Préparation
 
@@ -16,7 +16,7 @@
 
 ```powershell
 python -m pytest tests\test_llm_providers.py tests\test_render_quality.py tests\test_lol_events.py -q
-.\build.ps1 -OutputDirectory dist-v1.3.0
+.\build.ps1 -OutputDirectory dist-v1.4.0
 ```
 
 Le dossier de sortie doit être nouveau ou ne contenir aucun des éléments produits
@@ -44,7 +44,7 @@ ajoutent leurs propres médias après installation.
 
 ## Publication et retour arrière
 
-Après validation du code et des droits de redistribution, envoyer le tag `v1.3.0`
+Après validation du code et des droits de redistribution, envoyer le tag `v1.4.0`
 sur le commit approuvé. Le workflow GitHub vérifie le tag et les tests, construit
 les deux archives, puis crée une **release en brouillon**. Vérifier le brouillon
 et ses fichiers avant de le publier manuellement.

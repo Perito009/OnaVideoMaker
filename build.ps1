@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-Write-Host "Building OnaVideoMaker v1.3.0"
+Write-Host "Building OnaVideoMaker v1.4.0"
 
 if (-not $Python) {
     $buildPython = Join-Path $PSScriptRoot ".buildvenv\Scripts\python.exe"

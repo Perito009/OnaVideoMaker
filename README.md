@@ -57,9 +57,11 @@ par l'IA, une minute précédente est préservée si elle existe.
 
 ### 🎨 **Montage Professionnel**
 - Sous-titrage automatique via Whisper
-- Insertion de mèmes personnalisés
+- Insertion de mèmes personnalisés, désactivable avec l'option « Sans mèmes »
 - Bruitages et musique de fond locale facultative
-- Vérification facultative du plan et suppression des effets avant le rendu
+- Import et sélection des mèmes et musiques depuis l'interface, sans gestion manuelle des dossiers
+- Placement manuel facultatif des mèmes pour chaque clip avant le rendu
+- Studio facultatif : aperçu vidéo, timeline et placement des mèmes à la souris avant le rendu
 
 Les mèmes vidéo et GIF sont animés et répétés pendant leur durée prévue ; les
 images restent affichées pendant toute la durée de l'overlay. Les sous-titres,
@@ -117,7 +119,8 @@ Saisissez vos clés dans l'interface ou définissez les variables d'environnemen
 `OPENAI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`,
 `DEEPSEEK_API_KEY` et, facultativement, `GIPHY_API_KEY`. L'application ne charge
 pas automatiquement de fichier `.env`. Si « Mémoriser » est activé, les clés sont
-enregistrées **en clair** dans les réglages locaux Windows.
+chiffrées avec Windows (DPAPI) et ne peuvent être relues que par le même compte
+Windows sur ce PC ; hors Windows, elles restent en clair.
 
 ### Paramètres Caméra
 Configurables dans l'interface gauche:

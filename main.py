@@ -1,4 +1,5 @@
 ﻿import json
+import hashlib
 import math
 import os
 import re
@@ -7,9 +8,11 @@ import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import BinaryIO
 import av
 import requests
 from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model
 
 try:
     import cv2
@@ -484,6 +487,27 @@ def _transcribe_words(model: WhisperModel, video_path: Path, on_gpu: bool) -> li
     return _collect_words(segments)
 
 
+def _load_whisper_cpu(model_size: str, cpu_threads: int) -> WhisperModel:
+    try:
+        return WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
+    except RuntimeError as exc:
+        if "Unable to open file 'model.bin'" not in str(exc):
+            raise
+        print(f"[Whisper] Ouverture native de {model_size} impossible : {exc}")
+        print("[Whisper] Nouvelle tentative par lecture Python du modèle (mémoire supplémentaire nécessaire).")
+        model_path = Path(download_model(model_size))
+        names = ("config.json", "tokenizer.json", "preprocessor_config.json",
+                 "vocabulary.txt", "vocabulary.json")
+        files: dict[str, bytes | BinaryIO] = {
+            name: (model_path / name).read_bytes() for name in names if (model_path / name).is_file()
+        }
+        with (model_path / "model.bin").open("rb") as model_file:
+            files["model.bin"] = model_file
+            return WhisperModel(
+                str(model_path), device="cpu", compute_type="int8", cpu_threads=cpu_threads, files=files
+            )
+
+
 def transcribe_video(
     video_path: Path,
     model_size: str = "medium",
@@ -491,7 +515,13 @@ def transcribe_video(
     cpu_threads: int | None = None,
 ) -> list[dict]:
     """Transcrit la vidéo en liste de mots avec leurs timestamps exacts (GPU si dispo, sinon CPU)."""
-    cache_file = WORK_DIR / f"{video_path.stem}_{model_size}_words.json"
+    try:
+        stat = video_path.stat()
+        signature = f"{video_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
+    except OSError:
+        signature = str(video_path)
+    fingerprint = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:10]
+    cache_file = WORK_DIR / f"{video_path.stem}_{fingerprint}_{model_size}_words.json"
     if cache_file.exists():
         print(f"[Cache] Transcription chargée depuis {cache_file.name}")
         return json.loads(cache_file.read_text(encoding="utf-8"))
@@ -525,63 +555,14 @@ def transcribe_video(
         for attempt_model in models_to_try:
             try:
                 print(f"[Whisper] Tentative chargement: {attempt_model}...")
-                model = WhisperModel(
-                    attempt_model,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=cpu_threads or (os.cpu_count() or 1),
-                )
+                model = _load_whisper_cpu(attempt_model, cpu_threads or (os.cpu_count() or 1))
                 if attempt_model != model_size:
                     print(f"[Whisper] ! Modèle {model_size} indisponible, utilisation de {attempt_model}")
                 print(f"[Whisper] OK {attempt_model} chargé avec succès")
                 break
             except Exception as exc:
                 last_error = exc
-                print(f"[Whisper] ERR Erreur {attempt_model}: {str(exc)[:100]}")
-
-                # Nettoyer le cache du modèle problématique
-                if attempt_model == models_to_try[0]:  # Seulement pour le premier essai
-                    print(f"[Whisper] Nettoyage du cache pour {attempt_model}...")
-                    try:
-                        hf_cache = os.getenv("HF_HOME")
-                        if not hf_cache:
-                            hf_cache = os.getenv("HF_HUB_CACHE")
-                        if not hf_cache:
-                            hf_cache = str(Path.home() / ".cache" / "huggingface")
-
-                        cache_path = Path(hf_cache) if hf_cache.endswith("hub") else Path(hf_cache) / "hub"
-
-                        # Nettoyer avec rglob pour être sûr
-                        if cache_path.exists():
-                            for d in cache_path.rglob(f"*faster-whisper-{attempt_model}*"):
-                                if d.is_dir():
-                                    shutil.rmtree(d, ignore_errors=True)
-                                    print(f"[Whisper] - Supprimé: {d.name}")
-
-                            # Supprimer aussi les fichiers incomplets
-                            for f in cache_path.rglob("*incomplete*"):
-                                try:
-                                    if f.is_file():
-                                        f.unlink()
-                                except:
-                                    pass
-
-                        # Attendre la libération des ressources
-                        time.sleep(2)
-                        print(f"[Whisper] Tentative re-téléchargement {attempt_model}...")
-
-                        # Retenter avec le même modèle
-                        model = WhisperModel(
-                            attempt_model,
-                            device="cpu",
-                            compute_type="int8",
-                            cpu_threads=cpu_threads or (os.cpu_count() or 1),
-                        )
-                        print(f"[Whisper] OK {attempt_model} téléchargé et chargé avec succès")
-                        break
-                    except Exception as e:
-                        print(f"[Whisper] ! Nettoyage échoué: {e}")
-                        # Continuer avec le prochain modèle
+                print(f"[Whisper] ERR Erreur {attempt_model}: {exc}")
 
         if model is None:
             raise RuntimeError(
@@ -589,13 +570,8 @@ def transcribe_video(
                 f"  Dernière erreur: {last_error}\n"
                 f"\n"
                 f"  SOLUTIONS RECOMMANDÉES:\n"
-                f"  1. Vérifiez votre connexion Internet (minimum 100 Mbps)\n"
-                f"  2. Fermez l'application, attendez 30 secondes\n"
-                f"  3. Ouvrez à nouveau l'application\n"
-                f"  4. Nettoyez le cache manuellement en PowerShell:\n"
-                f"     Remove-Item -Path \"$env:USERPROFILE\\.cache\\huggingface\\hub\\models--*\" -Recurse -Force\n"
-                f"  5. Redémarrez l'ordinateur\n"
-                f"  6. Réinstallez l'application depuis dist\\OnaVideoMaker-Windows.zip"
+                f"  Vérifiez la connexion Internet, l'espace disque et la mémoire disponible.\n"
+                f"  Consultez le journal pour les erreurs de chaque modèle."
             )
 
     print("[Whisper]  Transcription en cours... (ne ferme pas l'application)")
@@ -945,10 +921,14 @@ def fetch_meme_from_web(query: str) -> str | None:
 # ==========================================
 
 def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
-                llm_client: OpenAI | None = None, model_name: str | None = None) -> dict:
+                llm_client: OpenAI | None = None, model_name: str | None = None,
+                *, disable_memes: bool = False) -> dict:
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
+
+    if disable_memes:
+        assets = {**assets, "available_memes": []}
 
     relative_words = [
         {
@@ -996,6 +976,9 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
                 '\nLa musique de fond est facultative. Ajoute au JSON "music_file" avec un nom exact '
                 'de "available_music" adapté au ton et au contexte, ou "" si aucun ne convient. '
                 'Utilise les descriptions lorsqu’elles existent.' if music_enabled else ""
+            ) + (
+                '\nLes mèmes sont désactivés : laisse toujours "meme_file" et '
+                '"search_meme_query" vides. Les bruitages restent autorisés.' if disable_memes else ""
             )},
             {"role": "user", "content": user_content},
         ],
@@ -1025,6 +1008,9 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     if used_assets is not None:
         used_assets.setdefault("queries", set())
     for overlay in plan.get("overlays", []):
+        if disable_memes:
+            overlay["meme_file"] = ""
+            overlay["search_meme_query"] = ""
         meme = overlay.get("meme_file", "").strip()
         sfx = overlay.get("sfx_file", "").strip()
         query = overlay.get("search_meme_query", "").strip()
@@ -1059,11 +1045,11 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
 # ÉTAPE 4 : SOUS-TITRES & RENDU FFMPEG
 # ==========================================
 def format_ass_time(seconds: float) -> str:
-    seconds = max(0.0, seconds)
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = seconds % 60
-    return f"{hours}:{minutes:02d}:{secs:05.2f}"
+    centiseconds = round(max(0.0, seconds) * 100)
+    hours, remainder = divmod(centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    seconds, fraction = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{seconds:02d}.{fraction:02d}"
 
 
 def _join_subtitle_words(words: list[str]) -> str:
@@ -1080,18 +1066,17 @@ def _join_subtitle_words(words: list[str]) -> str:
 
 
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path) -> None:
-    """Génère un fichier .ass optimisé pour format vertical TikTok (1080x1920) - v1.2.0"""
+    """Génère des sous-titres lisibles sur une toile verticale 1080x1920."""
     header = """[Script Info]
 Title: OnaVideoMaker Clip
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 2
+WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,200,1
-Style: Accent,Arial,68,&H0000FFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,200,1
+Style: Default,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,300,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1107,39 +1092,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ]
 
     events = []
-    # Grouper intelligemment: 2-4 mots par ligne avec alternance de styles
     i = 0
-    event_count = 0
     while i < len(relevant):
-        # Grouper entre 2-4 mots
-        group_size = min(3, len(relevant) - i)  # Default 3, ajuster si besoin
-        # Mais si un mot est trop long, réduire le groupe
+        group_size = min(3, len(relevant) - i)
         total_len = sum(len(relevant[i + j]["word"]) for j in range(group_size))
-        if total_len > 50 and group_size > 2:  # Lignes trop longues
+        if total_len > 50 and group_size > 2:
             group_size = 2
-        # Ne coupe pas « l » / « 'histoire » : un mot élidé reste avec le mot précédent
-        while (i + group_size < len(relevant) and group_size < 4
-               and relevant[i + group_size]["word"].lstrip().startswith(("'", "’"))):
-            group_size += 1
-
-        group = relevant[i : i + group_size]
-        for j in range(1, len(group)):
-            if group[j]["start"] - group[j - 1]["end"] > 0.5:
-                group = group[:j]
+        for j in range(1, group_size):
+            if relevant[i + j]["start"] - relevant[i + j - 1]["end"] > 0.5:
                 group_size = j
                 break
-        if not group:
-            break
+        while i + group_size < len(relevant):
+            next_word = relevant[i + group_size]
+            if (next_word["word"].lstrip().startswith(("'", "’"))
+                    or format_ass_time(next_word["start"]) == format_ass_time(relevant[i]["start"])):
+                group_size += 1
+            else:
+                break
 
+        group = relevant[i : i + group_size]
         s_t = format_ass_time(group[0]["start"])
-        e_t = format_ass_time(min(clip_end - clip_start, max(group[-1]["end"], group[0]["start"] + 0.4)))
+        end = min(clip_end - clip_start, max(group[-1]["end"], group[0]["start"] + 0.4))
+        if i + group_size < len(relevant):
+            end = min(end, relevant[i + group_size]["start"])
+        e_t = format_ass_time(end)
         text = _join_subtitle_words([g["word"] for g in group]).replace("\n", " ")
         text = text.replace("\\", "").replace("{", "").replace("}", "")
 
-        # Alterner styles tous les 5 mots pour effet visuel (v1.2.0)
-        style = "Accent" if (event_count % 5) == 0 else "Default"
-        events.append(f"Dialogue: 0,{s_t},{e_t},{style},,0,0,0,,{text}")
-        event_count += 1
+        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{text}")
         i += group_size
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -1167,6 +1147,20 @@ def get_overlay_coords(position: str, meme_w: int = 640, meme_h: int = 480) -> t
         "center": ("(W-w)/2", "(H-h)/2"),
     }
     return positions.get(position, positions["bottom_right"])
+
+
+def get_overlay_xy(overlay: dict) -> tuple[str, str]:
+    coordinates = overlay.get("position_xy")
+    if coordinates is None:
+        return get_overlay_coords(overlay.get("position", "bottom_right"))
+    if not isinstance(coordinates, dict):
+        raise ValueError("Position du mème invalide.")
+    x, y = coordinates.get("x"), coordinates.get("y")
+    if (isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float))
+            or not isinstance(y, (int, float)) or not math.isfinite(x) or not math.isfinite(y)
+            or not (0 <= x <= 1 and 0 <= y <= 1)):
+        raise ValueError("Position du mème invalide : les coordonnées doivent être comprises entre 0 et 1.")
+    return f"(W-w)*{x:.6f}", f"(H-h)*{y:.6f}"
 
 
 def _merge_with_crossfades(part_files: list[Path], output_path: Path, crossfades: list[dict], expected_duration: float) -> None:
@@ -1238,7 +1232,7 @@ def _merge_with_crossfades(part_files: list[Path], output_path: Path, crossfades
         "-filter_complex", full_filter,
         "-map", "[vout]",
         "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "16",
         "-c:a", "aac", "-b:a", "192k",
         str(output_path),
     ]
@@ -1291,7 +1285,7 @@ def render_clip_with_ffmpeg(
             "-ss", f"{seg_start:.3f}",
             "-t", f"{seg_dur:.3f}",
             "-i", str(source_video),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "16",
             "-c:a", "aac", "-b:a", "192k",
             str(part_path),
         ]
@@ -1351,11 +1345,18 @@ def render_clip_with_ffmpeg(
     for ov in plan.get("overlays", []):
         overlay_time = float(ov.get("time", 0.0))
         overlay_duration = max(0.3, float(ov.get("duration", 2.0)))
-        mapped_overlay = _map_interval_to_cuts(overlay_time, overlay_time + overlay_duration, cuts)
-        if not mapped_overlay or not any(float(cut["start"]) <= overlay_time < float(cut["end"]) for cut in cuts):
-            print(f"[Overlay] Ignore : debut hors des segments conserves ({overlay_time:.2f}s)")
-            continue
-        start_t, end_t = mapped_overlay[0]
+        if "timeline_time" in ov:
+            start_t = float(ov["timeline_time"])
+            end_t = start_t + overlay_duration
+            if not (math.isfinite(start_t) and math.isfinite(end_t)
+                    and 0 <= start_t < end_t <= expected_duration + 0.001):
+                raise ValueError("Placement du mème hors de la durée du clip final.")
+        else:
+            mapped_overlay = _map_interval_to_cuts(overlay_time, overlay_time + overlay_duration, cuts)
+            if not mapped_overlay or not any(float(cut["start"]) <= overlay_time < float(cut["end"]) for cut in cuts):
+                print(f"[Overlay] Ignore : debut hors des segments conserves ({overlay_time:.2f}s)")
+                continue
+            start_t, end_t = mapped_overlay[0]
         meme_name = ov.get("meme_file", "").strip()
         search_query = ov.get("search_meme_query", "").strip()
         if not meme_name and search_query:
@@ -1393,6 +1394,7 @@ def render_clip_with_ffmpeg(
                 "time": start_t,
                 "duration": end_t - start_t,
                 "position": ov.get("position", "bottom_right"),
+                "position_xy": ov.get("position_xy"),
                 "meme_idx": meme_idx,
                 "sfx_idx": sfx_idx,
             })
@@ -1458,7 +1460,7 @@ def render_clip_with_ffmpeg(
     meme_w, meme_h = 720, 540
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:
-            x_expr, y_expr = get_overlay_coords(ov["position"], meme_w, meme_h)
+            x_expr, y_expr = get_overlay_xy(ov)
             start_t = ov["time"]
             end_t = start_t + ov["duration"]
             duration = ov["duration"]
@@ -1545,6 +1547,7 @@ def render_clip_with_ffmpeg(
             "-crf", str(profile["crf"]),
             "-c:a", "aac",
             "-b:a", profile["audio"],
+            "-movflags", "+faststart",
             str(temp_path),
         ]
         run_ffmpeg(cmd_final)

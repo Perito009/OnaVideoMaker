@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -432,6 +433,276 @@ def test_plan_preview_disables_selected_effects_without_mutating_original(qt_app
     dialog.close()
 
 
+def test_manual_meme_placement_maps_clip_time_and_checks_cuts(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "reaction.gif").touch()
+    plan = {"cuts_to_keep": [{"start": 1, "end": 3}, {"start": 5, "end": 8}],
+            "overlays": [{"time": 1, "sfx_file": "sound.mp3"}]}
+    dialog = desktop_app.PlanPreviewDialog("Clip", plan, "Bonjour", manual_memes=True)
+    dialog._add_placement()
+    placement = dialog.placements[0]
+    with pytest.raises(ValueError, match="Choisis un mème"):
+        placement.overlay()
+    placement.meme.setCurrentIndex(placement.meme.findData("reaction.gif"))
+    placement.time.setValue(2.5)
+    placement.duration.setValue(1)
+    placement.position.setCurrentIndex(placement.position.findData("top_left"))
+    selected = dialog.selected_plan()
+    assert selected["overlays"][1] == {
+        "time": 5.5, "timeline_time": 2.5, "duration": 1.0, "position": "top_left",
+        "meme_file": "reaction.gif", "search_meme_query": "", "sfx_file": "",
+    }
+    assert len(plan["overlays"]) == 1
+    placement.time.setValue(1.5)
+    assert placement.overlay()["timeline_time"] == 1.5
+    placement.time.setValue(4.5)
+    with pytest.raises(ValueError, match="dépasse"):
+        placement.overlay()
+    placement.time.setValue(5)
+    with pytest.raises(ValueError, match="avant la fin"):
+        placement.overlay()
+    dialog._remove_placement(placement)
+    assert dialog.selected_plan()["overlays"] == plan["overlays"]
+    dialog.close()
+
+
+def test_manual_meme_can_be_imported_from_preview(qt_app, tmp_path, monkeypatch):
+    library = tmp_path / "library"
+    library.mkdir()
+    source = tmp_path / "reaction.png"
+    source.write_bytes(b"image")
+    monkeypatch.setattr(pipeline, "MEMES_DIR", library)
+    monkeypatch.setattr(desktop_app.QFileDialog, "getOpenFileNames",
+                        lambda *args: ([str(source)], ""))
+    placement = desktop_app.MemePlacement([{"start": 0, "end": 3}])
+    placement._import()
+    assert placement.meme.currentData() == "reaction.png"
+    assert placement.overlay()["meme_file"] == "reaction.png"
+    assert (library / "reaction.png").read_bytes() == b"image"
+    placement.close()
+
+
+def test_visual_editor_dragging_updates_placement_and_timeline(qt_app, tmp_path, monkeypatch):
+    from PySide6.QtGui import QImage, QColor
+
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    image = QImage(160, 120, QImage.Format_RGB32)
+    image.fill(QColor("red"))
+    assert image.save(str(tmp_path / "reaction.png"))
+    dialog = desktop_app.PlanPreviewDialog(
+        "Clip", {"cuts_to_keep": [{"start": 0, "end": 8}], "overlays": []},
+        "Une transcription qui ne doit pas être affichée", manual_memes=True)
+    dialog.show()
+    dialog._add_placement()
+    placement = dialog.placements[0]
+    placement.meme.setCurrentIndex(placement.meme.findData("reaction.png"))
+    placement.duration.setValue(1)
+    QTest.qWait(30)
+    assert not dialog.findChildren(desktop_app.QPlainTextEdit)
+    canvas = dialog.canvas
+    layer = canvas.layers[0]
+    start = canvas._meme_rect(canvas._canvas_rect(), layer).center().toPoint()
+    target = start + QPoint(-30, -60)
+    QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(canvas, target, 10)
+    QTest.mouseRelease(canvas, Qt.LeftButton, Qt.NoModifier, target)
+    assert placement.position_xy is not None
+    assert dialog.selected_plan()["overlays"][0]["position_xy"] == placement.position_xy
+    timeline = dialog.timeline
+    start = QPoint(int(timeline._x(0.5)), 60)
+    target = QPoint(int(timeline._x(3.5)), 60)
+    QTest.mousePress(timeline, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(timeline, target, 10)
+    QTest.mouseRelease(timeline, Qt.LeftButton, Qt.NoModifier, target)
+    assert placement.time.value() == pytest.approx(3, abs=0.1)
+    dialog.close()
+
+
+def test_moving_auto_meme_preserves_original_sound(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    (tmp_path / "meme.png").touch()
+    plan = {"cuts_to_keep": [{"start": 0, "end": 5}],
+            "overlays": [{"time": 1, "duration": 1, "meme_file": "meme.png", "sfx_file": "sound.mp3"}]}
+    dialog = desktop_app.PlanPreviewDialog("Clip", plan, "")
+    dialog._move_auto_time(0, 3)
+    dialog._move_meme(0, 0.2, 0.3)
+    selected = dialog.selected_plan()
+    assert selected["overlays"][0]["sfx_file"] == "sound.mp3"
+    assert selected["overlays"][0]["time"] == 1
+    assert selected["overlays"][0]["meme_file"] == ""
+    moved = selected["overlays"][1]
+    assert moved["meme_file"] == "meme.png"
+    assert moved["sfx_file"] == ""
+    assert moved["timeline_time"] == 3
+    assert moved["position_xy"] == {"x": 0.2, "y": 0.3}
+    assert plan["overlays"][0]["meme_file"] == "meme.png"
+    dialog.close()
+
+
+def test_preview_shows_all_active_memes_and_respects_disabled_effects(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    for name in ("first.png", "second.png", "manual.png"):
+        (tmp_path / name).touch()
+    plan = {"cuts_to_keep": [{"start": 0, "end": 5}], "overlays": [
+        {"time": 0, "duration": 2, "meme_file": "first.png"},
+        {"time": 0, "duration": 2, "meme_file": "second.png"},
+    ]}
+    dialog = desktop_app.PlanPreviewDialog("Clip", plan, "", manual_memes=True)
+    dialog._add_placement()
+    placement = dialog.placements[0]
+    placement.meme.setCurrentIndex(placement.meme.findData("manual.png"))
+    assert {layer["name"] for layer in dialog.canvas.layers} == {"first.png", "second.png", "manual.png"}
+    dialog.choices[0][0].setChecked(False)
+    assert {layer["name"] for layer in dialog.canvas.layers} == {"second.png", "manual.png"}
+    dialog._seek(3)
+    assert dialog.canvas.layers == []
+    dialog.close()
+
+
+def test_manual_meme_option_is_optional_and_respects_disable(window):
+    assert not window.manual_memes.isChecked()
+    window.manual_memes.setChecked(True)
+    window.disable_memes.setChecked(True)
+    assert not window.manual_memes.isEnabled()
+    window.disable_memes.setChecked(False)
+    assert window.manual_memes.isEnabled()
+    assert window.manual_memes.isChecked()
+
+
+def test_manual_meme_mode_requests_review_and_renders_user_choice(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [
+        {"word": "bonjour", "start": 5.2, "end": 5.5}])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 8.0)
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [
+        {"clip_id": "clip_01", "start_time": 0, "end_time": 8, "hook_title": "Test", "viral_score": 8}])
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {
+        "available_memes": ["reaction.gif"], "available_sfx": []})
+    def create_plan(clip, words, assets, **kwargs):
+        assert kwargs["disable_memes"] is True
+        return {"cuts_to_keep": [{"start": 1, "end": 3}, {"start": 5, "end": 8}], "overlays": []}
+    monkeypatch.setattr(pipeline, "run_agent_2", create_plan)
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "mode": "normal", "preview_plan": False, "manual_memes": True,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    def review(title, plan, transcript):
+        assert transcript == "2.20 s — bonjour"
+        plan["overlays"].append({"time": 5.5, "duration": 1, "position": "top_left",
+                                 "meme_file": "reaction.gif", "search_meme_query": "", "sfx_file": ""})
+        worker.submit_preview(plan)
+    worker.plan_preview.connect(review)
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    assert rendered[0][2]["overlays"][0]["time"] == 5.5
+    saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
+    assert saved["overlays"][0]["meme_file"] == "reaction.gif"
+
+
+def test_manual_meme_renders_at_selected_final_clip_time(qt_app, tmp_path, monkeypatch):
+    from PySide6.QtGui import QImage, QColor
+
+    ffmpeg = Path(__file__).parent.parent / "bin" / "ffmpeg.exe"
+    if not ffmpeg.is_file():
+        pytest.skip("FFmpeg absent")
+    video = tmp_path / "source.mp4"
+    subprocess.run([str(ffmpeg), "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=10",
+                    "-t", "2.4", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    image = QImage(160, 120, QImage.Format_RGB32)
+    image.fill(QColor("red"))
+    assert image.save(str(tmp_path / "reaction.png"))
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "FFMPEG", str(ffmpeg))
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    plan = {"cuts_to_keep": [{"start": 0, "end": 0.8}, {"start": 1.4, "end": 2.2}], "overlays": []}
+    dialog = desktop_app.PlanPreviewDialog("Clip", plan, "", manual_memes=True)
+    dialog._add_placement()
+    placement = dialog.placements[0]
+    placement.meme.setCurrentIndex(placement.meme.findData("reaction.png"))
+    placement.time.setValue(0.6)
+    placement.duration.setValue(0.8)
+    placement.position.setCurrentIndex(placement.position.findData("center"))
+    placement.position_xy = {"x": 0.0, "y": 0.0}
+    output = tmp_path / "result.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "clip", "start_time": 0, "end_time": 2.4},
+        dialog.selected_plan(), [], output, mode="normal")
+    with pipeline.av.open(str(output)) as container:
+        frames = {round(frame.time, 1): frame.to_ndarray(format="rgb24")
+                  for frame in container.decode(video=0)
+                  if frame.time is not None and round(frame.time, 1) in (0.4, 0.7, 1.2)}
+    before, during, later = (frames[t][100, 100] for t in (0.4, 0.7, 1.2))
+    assert before[2] > before[0] + 80
+    assert during[0] > 70 and during[2] < before[2] - 50
+    assert later[0] > later[2] + 80
+    assert frames[1.2][1500, 900, 2] > frames[1.2][1500, 900, 0] + 80
+    dialog.close()
+
+
+def test_visual_editor_loads_source_and_seeks_across_cuts(qt_app, tmp_path):
+    if desktop_app.QMediaPlayer is None:
+        pytest.skip("Qt Multimedia absent")
+    ffmpeg = Path(__file__).parent.parent / "bin" / "ffmpeg.exe"
+    if not ffmpeg.is_file():
+        pytest.skip("FFmpeg absent")
+    video = tmp_path / "source.mp4"
+    subprocess.run([str(ffmpeg), "-y", "-f", "lavfi", "-i", "color=blue:s=160x120:r=10",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2.4", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(video)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    dialog = desktop_app.PlanPreviewDialog(
+        "Clip", {"cuts_to_keep": [{"start": 0.2, "end": 0.6}, {"start": 1.0, "end": 1.4}],
+                 "overlays": []}, "", source_video=video,
+        clip={"start_time": 0.4, "end_time": 2.4}, cfg={"mode": "normal"})
+    dialog.show()
+    deadline = time.monotonic() + 8
+    while (not dialog.play_button.isEnabled() or dialog.canvas.frame.isNull()) and time.monotonic() < deadline:
+        QTest.qWait(50)
+    assert dialog.play_button.isEnabled(), dialog.preview_status.text()
+    assert not dialog.canvas.frame.isNull()
+    dialog._seek(0.6)
+    deadline = time.monotonic() + 4
+    while abs(dialog.player.position() - 1600) > 200 and time.monotonic() < deadline:
+        QTest.qWait(50)
+    assert dialog.cut_index == 1
+    assert dialog.player.position() == pytest.approx(1600, abs=200)
+    dialog._seek(0.3)
+    dialog._toggle_playback()
+    deadline = time.monotonic() + 4
+    while dialog.cut_index == 0 and time.monotonic() < deadline:
+        QTest.qWait(50)
+    assert dialog.cut_index == 1, (dialog.player.position(), dialog.player.playbackState(),
+                                   dialog.playhead, dialog.preview_status.text())
+    deadline = time.monotonic() + 4
+    while dialog.playhead < dialog.duration and time.monotonic() < deadline:
+        QTest.qWait(50)
+    assert dialog.playhead == pytest.approx(dialog.duration)
+    dialog.close()
+
+
+def test_missing_qt_multimedia_is_explained_without_breaking_editor(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "QMediaPlayer", None)
+    video = tmp_path / "source.mp4"
+    video.touch()
+    dialog = desktop_app.PlanPreviewDialog(
+        "Clip", {"cuts_to_keep": [{"start": 0, "end": 1}], "overlays": []}, "", source_video=video)
+    assert not dialog.play_button.isEnabled()
+    assert "Qt Multimedia est absent" in dialog.preview_status.text()
+    assert "pip install" in dialog.preview_status.text()
+    assert dialog.selected_plan()["cuts_to_keep"] == [{"start": 0, "end": 1}]
+    dialog.close()
+
+
 def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkeypatch):
     monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
@@ -474,6 +745,51 @@ def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkey
     assert rendered[0][2]["music_file"] == "serious.mp3"
     saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
     assert saved["overlays"][0]["meme_file"] == ""
+
+
+@pytest.mark.parametrize("disable_memes", [False, True])
+def test_worker_meme_option_applies_to_preview_and_render(tmp_path, monkeypatch, disable_memes):
+    client = _fake_llm({"clip_tone": "neutral", "overlays": [
+        {"time": 0, "meme_file": "local.mp4", "search_meme_query": "", "sfx_file": "sound.mp3"},
+        {"time": 0.5, "meme_file": "", "search_meme_query": "surprised cat", "sfx_file": ""},
+    ]})
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: client)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [
+        {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "hook_title": "Test", "viral_score": 8}])
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {
+        "available_memes": ["local.mp4"], "available_sfx": ["sound.mp3"]})
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "mode": "normal", "preview_plan": True, "disable_memes": disable_memes,
+        "manual_memes": disable_memes,
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    previews = []
+    def review(title, plan, transcript):
+        previews.append(json.loads(json.dumps(plan)))
+        worker.submit_preview(plan)
+    worker.plan_preview.connect(review)
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+
+    assert finished == [(True, "Terminé !")]
+    saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
+    for plan in (previews[0], saved, rendered[0][2]):
+        assert plan["overlays"][0]["meme_file"] == ("" if disable_memes else "local.mp4")
+        assert plan["overlays"][1]["search_meme_query"] == ("" if disable_memes else "surprised cat")
+        assert plan["overlays"][0]["sfx_file"] == "sound.mp3"
+    messages = client.chat.completions.create.call_args.kwargs["messages"]
+    payload = json.loads(messages[1]["content"])
+    assert payload["assets"]["available_memes"] == ([] if disable_memes else ["local.mp4"])
+    assert ("Les mèmes sont désactivés" in messages[0]["content"]) == disable_memes
 
 
 def test_cancelling_plan_preview_stops_the_worker(tmp_path):
@@ -522,7 +838,92 @@ def test_preview_coordinates_worker_thread_and_dialog(window, tmp_path, monkeypa
 
 def test_new_options_are_disabled_by_default(window):
     assert not window.preview_plan.isChecked()
+    assert not window.disable_memes.isChecked()
     assert not window.background_music.isChecked()
+
+
+def test_meme_library_imports_without_overwriting_and_keeps_selection(qt_app, tmp_path, monkeypatch):
+    library = tmp_path / "memes"
+    library.mkdir()
+    (library / "reaction.gif").write_bytes(b"existing")
+    source = tmp_path / "reaction.gif"
+    source.write_bytes(b"new")
+    monkeypatch.setattr(pipeline, "MEMES_DIR", library)
+    monkeypatch.setattr(desktop_app.QFileDialog, "getOpenFileNames",
+                        lambda *args: ([str(source)], ""))
+    dialog = desktop_app.MemeLibraryDialog([], None)
+    assert dialog.selected_names() == []
+    dialog._add()
+    assert dialog.selected_names() == ["reaction (2).gif"]
+    assert (library / "reaction.gif").read_bytes() == b"existing"
+    assert (library / "reaction (2).gif").read_bytes() == b"new"
+    dialog.close()
+
+
+def test_music_import_selection_and_missing_saved_track(qt_app, tmp_path, monkeypatch):
+    library = tmp_path / "music"
+    library.mkdir()
+    source = tmp_path / "track.mp3"
+    source.write_bytes(b"music")
+    settings = tmp_path / "settings.json"
+    monkeypatch.setattr(pipeline, "MUSIC_DIR", library)
+    monkeypatch.setattr(desktop_app, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(desktop_app.QTimer, "singleShot", lambda *args: None)
+    monkeypatch.setattr(desktop_app.QFileDialog, "getOpenFileNames",
+                        lambda *args: ([str(source)], ""))
+    window = desktop_app.MainWindow()
+    window.background_music.setChecked(True)
+    window._add_music()
+    assert window.music_choice.currentData() == "track.mp3"
+    assert (library / "track.mp3").read_bytes() == b"music"
+    assert desktop_app.load_settings()["selected_music"] == "track.mp3"
+    window.music_choice.setCurrentIndex(0)
+    assert desktop_app.load_settings()["selected_music"] == ""
+    window._refresh_music_choices("missing.mp3")
+    assert window.music_choice.currentData() == "missing.mp3"
+    assert "Introuvable" in window.music_choice.currentText()
+    window.close()
+
+
+def test_worker_applies_chosen_media_before_review_and_render(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MUSIC_DIR", tmp_path)
+    (tmp_path / "track.mp3").touch()
+    monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
+    monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
+    monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [
+        {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "hook_title": "Test", "viral_score": 8}])
+    monkeypatch.setattr(pipeline, "get_available_assets", lambda: {
+        "available_memes": ["allowed.gif", "excluded.gif"], "available_sfx": []})
+    def create_plan(clip, words, assets, **kwargs):
+        assert assets["available_memes"] == ["allowed.gif"]
+        return {"music_file": "", "overlays": [
+            {"meme_file": "excluded.gif"}, {"meme_file": "allowed.gif"}]}
+    monkeypatch.setattr(pipeline, "run_agent_2", create_plan)
+    rendered = []
+    monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
+    worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
+        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "mode": "normal", "preview_plan": True, "background_music": True,
+        "selected_memes": ["allowed.gif"], "selected_music": "track.mp3",
+        "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+    })
+    previews = []
+    def review(title, plan, transcript):
+        previews.append(json.loads(json.dumps(plan)))
+        worker.submit_preview(plan)
+    worker.plan_preview.connect(review)
+    finished = []
+    worker.finished.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished == [(True, "Terminé !")]
+    for plan in (previews[0], rendered[0][2],
+                 json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))):
+        assert plan["music_file"] == "track.mp3"
+        assert [overlay["meme_file"] for overlay in plan["overlays"]] == ["", "allowed.gif"]
 
 
 def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypatch):
@@ -548,6 +949,67 @@ def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypa
 def _fake_segments():
     word = MagicMock(word=" salut ", start=0.123, end=0.456)
     return [MagicMock(words=[word]), MagicMock(words=None)]
+
+
+def test_whisper_retries_unreadable_native_model_with_python_stream(tmp_path, monkeypatch):
+    (tmp_path / "model.bin").write_bytes(b"weights")
+    (tmp_path / "config.json").write_bytes(b"{}")
+    (tmp_path / "tokenizer.json").write_bytes(b"tokenizer")
+    calls = []
+    expected = object()
+
+    def load_model(path, **kwargs):
+        calls.append((path, kwargs))
+        if len(calls) == 1:
+            raise RuntimeError("Unable to open file 'model.bin' in model")
+        assert kwargs["files"]["model.bin"].read() == b"weights"
+        assert kwargs["files"]["config.json"] == b"{}"
+        assert kwargs["files"]["tokenizer.json"] == b"tokenizer"
+        return expected
+
+    monkeypatch.setattr(pipeline, "WhisperModel", load_model)
+    monkeypatch.setattr(pipeline, "download_model", lambda size: str(tmp_path))
+    assert pipeline._load_whisper_cpu("tiny", 2) is expected
+    assert calls[0][0] == "tiny"
+    assert calls[1][0] == str(tmp_path)
+    assert calls[1][1]["cpu_threads"] == 2
+    assert (tmp_path / "model.bin").read_bytes() == b"weights"
+
+
+def test_whisper_does_not_retry_unrelated_native_errors(monkeypatch):
+    monkeypatch.setattr(pipeline, "WhisperModel", MagicMock(side_effect=RuntimeError("out of memory")))
+    download = MagicMock()
+    monkeypatch.setattr(pipeline, "download_model", download)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        pipeline._load_whisper_cpu("tiny", 1)
+    download.assert_not_called()
+
+
+def test_whisper_logs_loading_errors_without_deleting_shared_cache(tmp_path, monkeypatch, capsys):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    marker = cache / "keep.incomplete"
+    marker.write_text("shared", encoding="utf-8")
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "_load_whisper_cpu", MagicMock(side_effect=RuntimeError("disk unavailable")))
+    with pytest.raises(RuntimeError, match="disk unavailable"):
+        pipeline.transcribe_video(tmp_path / "video.mp4", model_size="medium", device="cpu")
+    assert marker.read_text(encoding="utf-8") == "shared"
+    output = capsys.readouterr().out
+    assert all(f"Erreur {model}: disk unavailable" in output for model in ("medium", "small", "tiny"))
+
+
+def test_transcription_cache_is_specific_to_each_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    first, second = tmp_path / "a" / "video.mp4", tmp_path / "b" / "video.mp4"
+    for index, path in enumerate((first, second)):
+        path.parent.mkdir()
+        path.write_bytes(b"x" * (index + 1))
+    monkeypatch.setattr(pipeline, "_load_whisper_cpu", MagicMock(return_value=object()))
+    monkeypatch.setattr(pipeline, "_transcribe_words", lambda model, path, on_gpu: [{"word": path.parent.name}])
+    assert pipeline.transcribe_video(first, "tiny", "cpu") == [{"word": "a"}]
+    assert pipeline.transcribe_video(second, "tiny", "cpu") == [{"word": "b"}]
 
 
 def test_whisper_uses_batched_pipeline_with_fast_options(monkeypatch):
@@ -987,14 +1449,23 @@ def test_settings_migrate_old_key_and_respect_remember(qt_app, tmp_path, monkeyp
     win.provider.setCurrentText("DeepSeek")
     win.llm_key.setText("deepseek-key")
     win.remember.setChecked(remember)
+    win.disable_memes.setChecked(True)
     video = tmp_path / "video.mp4"
     video.touch()
     win.video_edit.setText(str(video))
     win._start()
     assert saved[0]["provider"] == "DeepSeek"
+    assert saved[0]["disable_memes"] is True
+    assert desktop_app.Worker.call_args.args[2]["disable_memes"] is True
     assert "openai_key" not in saved[0] and "llm_key" not in saved[0]
+    monkeypatch.setattr(desktop_app, "load_settings", lambda: saved[0])
+    restored_options = desktop_app.MainWindow()
+    assert restored_options.disable_memes.isChecked()
+    restored_options.close()
     if remember:
-        assert saved[0]["llm_keys"] == {"OpenAI": "old-key", "DeepSeek": "deepseek-key"}
+        assert {n: desktop_app._unprotect(k) for n, k in saved[0]["llm_keys"].items()} == {
+            "OpenAI": "old-key", "DeepSeek": "deepseek-key"}
+        assert "old-key" not in str(saved[0]["llm_keys"]) or sys.platform != "win32"
         monkeypatch.setattr(desktop_app, "load_settings", lambda: saved[0])
         restored = desktop_app.MainWindow()
         assert restored.provider.currentText() == "DeepSeek"
