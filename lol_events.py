@@ -39,7 +39,11 @@ def read_live_events(session):
     with urllib3.warnings.catch_warnings():
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         for endpoint in ("gamestats", "eventdata"):
-            response = session.get(f"{LIVE_URL}/{endpoint}", timeout=3, verify=False)
+            response = session.get(
+                f"{LIVE_URL}/{endpoint}", timeout=3, verify=False, allow_redirects=False
+            )
+            if 300 <= response.status_code < 400:
+                raise ValueError("Redirection refusée pour l'API locale LoL.")
             response.raise_for_status()
             data[endpoint] = response.json()
     now = _read_number(data["gamestats"]["gameTime"], "Horloge de partie")

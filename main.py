@@ -9,6 +9,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urlsplit
 import av
 import requests
 from faster_whisper import WhisperModel
@@ -214,6 +215,23 @@ def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tu
     return mapped
 
 
+def _resolve_asset_path(directory: Path, filename: str, asset_type: str) -> Path:
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in {".", ".."}
+        or Path(filename).name != filename
+        or any(separator in filename for separator in ("/", "\\", ":"))
+        or any(ord(char) < 32 for char in filename)
+    ):
+        raise ValueError(f"{asset_type} hors du dossier autorisé.")
+    root = directory.resolve()
+    path = (root / filename).resolve()
+    if path.parent != root:
+        raise ValueError(f"{asset_type} hors du dossier autorisé.")
+    return path
+
+
 def prune_invisible_overlays(plan: dict, clip_duration: float) -> int:
     """Retire du plan les mèmes qui n'apparaîtraient pas dans le rendu (et leur bruitage associé) ; un bruitage seul est conservé."""
     cuts = plan.get("cuts_to_keep") or [{"start": 0.0, "end": clip_duration}]
@@ -222,7 +240,11 @@ def prune_invisible_overlays(plan: dict, clip_duration: float) -> int:
         meme = str(overlay.get("meme_file") or "").strip()
         query = str(overlay.get("search_meme_query") or "").strip()
         if meme or query:
-            visible = bool(meme) and (MEMES_DIR / meme).is_file() or (not meme and bool(query))
+            try:
+                meme_path = _resolve_asset_path(MEMES_DIR, meme, "Mème") if meme else None
+                visible = bool(meme_path and meme_path.is_file()) or (not meme and bool(query))
+            except ValueError:
+                visible = False
             if visible and "timeline_time" not in overlay:
                 try:
                     start = float(overlay.get("time", 0.0))
@@ -706,7 +728,6 @@ Réponds UNIQUEMENT avec un objet JSON valide suivant exactement ce schéma :
 {
   "clips": [
     {
-      "clip_id": "clip_01",
       "start_time": 120.0,
       "end_time": 155.0,
       "hook_title": "Titre court et percutant (max 6 mots)",
@@ -751,9 +772,10 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
     )
     payload = json.loads(response.choices[0].message.content)
     clips = payload.get("clips", [])
-    if video_duration is not None:
-        for clip in clips:
+    for index, clip in enumerate(clips, start=1):
+        if video_duration is not None:
             validate_clip_times(clip, video_duration)
+        clip["clip_id"] = f"clip_{index:02d}"
     (WORK_DIR / "agent1_clips.json").write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
     return clips
 
@@ -934,6 +956,24 @@ def _web_meme_name(query: str) -> str:
     return f"web_{safe_name}.mp4"
 
 
+MAX_GIPHY_MP4_BYTES = 25 * 1024 * 1024
+
+
+def _is_giphy_media_url(url: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+        hostname = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and re.fullmatch(r"media\d*\.giphy\.com", hostname) is not None
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+        )
+    except ValueError:
+        return False
+
+
 def fetch_meme_from_web(query: str) -> str | None:
     """Télécharge un mème MP4 depuis Giphy et le sauvegarde dans assets/memes/."""
     clean_query = query.strip()
@@ -946,6 +986,8 @@ def fetch_meme_from_web(query: str) -> str | None:
 
     max_retries = 3
     for attempt in range(max_retries):
+        temporary_path = None
+        video_response = None
         try:
             resp = requests.get(
                 "https://api.giphy.com/v1/gifs/search",
@@ -956,7 +998,11 @@ def fetch_meme_from_web(query: str) -> str | None:
                     "rating": "pg-13",
                 },
                 timeout=(3, 10),
+                allow_redirects=False,
             )
+            if 300 <= resp.status_code < 400:
+                print("[Giphy] ERR Redirection API refusée.")
+                return None
             resp.raise_for_status()
             data = resp.json()
             if not data.get("data"):
@@ -974,11 +1020,40 @@ def fetch_meme_from_web(query: str) -> str | None:
             if not download_url:
                 print(f"[Giphy] WARN  Format même incompatible: '{clean_query}'")
                 return None
+            if not isinstance(download_url, str) or not _is_giphy_media_url(download_url):
+                print("[Giphy] ERR Hôte de téléchargement non autorisé.")
+                return None
 
-            resp_vid = requests.get(download_url, timeout=15)
-            resp_vid.raise_for_status()
-            target_path.write_bytes(resp_vid.content)
-            size_mb = target_path.stat().st_size / (1024 * 1024)
+            video_response = requests.get(
+                download_url, timeout=(3, 15), stream=True, allow_redirects=False
+            )
+            if 300 <= video_response.status_code < 400:
+                print("[Giphy] ERR Redirection du téléchargement refusée.")
+                return None
+            video_response.raise_for_status()
+            content_length = video_response.headers.get("content-length")
+            if content_length and int(content_length) > MAX_GIPHY_MP4_BYTES:
+                print("[Giphy] ERR Fichier téléchargé trop volumineux.")
+                return None
+
+            total_size = 0
+            with tempfile.NamedTemporaryFile(
+                suffix=".mp4", dir=MEMES_DIR, delete=False
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                for chunk in video_response.iter_content(chunk_size=64 * 1024):
+                    if not chunk:
+                        continue
+                    total_size += len(chunk)
+                    if total_size > MAX_GIPHY_MP4_BYTES:
+                        print("[Giphy] ERR Fichier téléchargé trop volumineux.")
+                        return None
+                    temporary_file.write(chunk)
+            if total_size == 0:
+                print("[Giphy] ERR Fichier téléchargé vide.")
+                return None
+            temporary_path.replace(target_path)
+            size_mb = total_size / (1024 * 1024)
             print(f"[Giphy] OK Même téléchargé: {target_path.name} ({size_mb:.2f} MB)")
             return target_path.name
         except (requests.RequestException, ValueError) as exc:
@@ -988,6 +1063,11 @@ def fetch_meme_from_web(query: str) -> str | None:
             else:
                 print(f"[Giphy] ERR Échec après {max_retries} tentatives: {exc}")
                 return None
+        finally:
+            if video_response is not None:
+                video_response.close()
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
     return None
 
 
@@ -1096,6 +1176,15 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         meme = overlay.get("meme_file", "").strip()
         sfx = overlay.get("sfx_file", "").strip()
         query = overlay.get("search_meme_query", "").strip()
+
+        if meme and meme not in assets.get("available_memes", []):
+            print(f"[Overlay] Mème absent de la bibliothèque, ignoré : {meme}")
+            overlay["meme_file"] = ""
+            meme = ""
+        if sfx and sfx not in assets.get("available_sfx", []):
+            print(f"[Overlay] Bruitage absent de la bibliothèque, ignoré : {sfx}")
+            overlay["sfx_file"] = ""
+            sfx = ""
 
         if plan["clip_tone"] in ("serious", "funny"):
             meme_candidate = meme or query
@@ -1369,6 +1458,8 @@ def render_clip_with_ffmpeg(
             "-ss", f"{seg_start:.3f}",
             "-t", f"{seg_dur:.3f}",
             "-i", str(source_video),
+            # Whisper transcrit la première piste audio, pas la piste déclarée par défaut.
+            "-map", "0:V:0", "-map", "0:a:0?",
             "-c:v", "libx264", "-preset", "fast", "-crf", "16",
             "-c:a", "aac", "-b:a", "192k",
             str(part_path),
@@ -1426,9 +1517,9 @@ def render_clip_with_ffmpeg(
     music_idx = None
     music_name = plan.get("music_file", "")
     if music_name:
-        if not isinstance(music_name, str) or Path(music_name).name != music_name:
+        if not isinstance(music_name, str):
             raise ValueError("Nom de fichier de musique invalide.")
-        music_path = MUSIC_DIR / music_name
+        music_path = _resolve_asset_path(MUSIC_DIR, music_name, "Musique")
         if not music_path.is_file():
             raise ValueError(f"Musique introuvable : {music_name}")
         inputs.extend(["-stream_loop", "-1", "-t", f"{expected_duration:.3f}", "-i", str(music_path)])
@@ -1460,8 +1551,8 @@ def render_clip_with_ffmpeg(
                 ov["meme_file"] = downloaded_name
 
         sfx_name = ov.get("sfx_file", "").strip()
-        meme_path = MEMES_DIR / meme_name if meme_name else None
-        sfx_path = SFX_DIR / sfx_name if sfx_name else None
+        meme_path = _resolve_asset_path(MEMES_DIR, meme_name, "Mème") if meme_name else None
+        sfx_path = _resolve_asset_path(SFX_DIR, sfx_name, "Bruitage") if sfx_name else None
 
         meme_idx = None
         if meme_path and meme_path.exists() and meme_path.is_file():

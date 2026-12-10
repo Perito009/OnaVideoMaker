@@ -88,6 +88,38 @@ def test_visual_style_is_off_by_default_and_filters_are_empty():
     assert pipeline.enhancements.subtitle_animation_tags("") == ""
 
 
+@pytest.mark.parametrize("filename", ["../outside.mp4", r"..\outside.mp4", "folder/file.mp4"])
+def test_asset_path_rejects_names_outside_the_library(tmp_path, filename):
+    with pytest.raises(ValueError, match="dossier autorisé"):
+        pipeline._resolve_asset_path(tmp_path, filename, "Mème")
+
+
+def test_render_keeps_transcribed_audio_instead_of_silent_surround_track(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg") or shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    video = tmp_path / "source.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=5",
+        "-f", "lavfi", "-i", "sine=frequency=300",
+        "-f", "lavfi", "-i", "anullsrc=cl=5.1",
+        "-map", "0:v", "-map", "1:a", "-map", "2:a",
+        "-disposition:a:0", "0", "-disposition:a:1", "default",
+        "-t", "1.5", "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "output.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "clip", "start_time": 0, "end_time": 1.5},
+        {"cuts_to_keep": [{"start": 0, "end": 1.5}]}, [], output, mode="normal",
+    )
+    with av.open(str(output)) as container:
+        assert container.streams.audio[0].codec_context.channels == 1
+        assert any(np.max(np.abs(frame.to_ndarray())) > 0.02 for frame in container.decode(audio=0))
+
+
 @pytest.mark.parametrize("kind", ["png", "mp4", "gif"])
 def test_real_render_keeps_memes_visible_and_syncs_cuts(tmp_path, monkeypatch, kind):
     ffmpeg = shutil.which("ffmpeg")

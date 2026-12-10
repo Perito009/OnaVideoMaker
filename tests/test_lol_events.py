@@ -8,6 +8,9 @@ import lol_events
 
 def test_live_events_keep_timestamps_and_assist_count_without_names():
     class Response:
+        status_code = 200
+        is_redirect = False
+
         def __init__(self, value):
             self.value = value
 
@@ -32,6 +35,23 @@ def test_live_events_keep_timestamps_and_assist_count_without_names():
     now, events = lol_events.read_live_events(Session())
     assert now == 100
     assert events == [{"id": 3, "time": 95.0, "type": "kill", "assists": 2}]
+
+
+def test_live_events_reject_redirects():
+    class Response:
+        status_code = 302
+        is_redirect = True
+
+        def raise_for_status(self):
+            pass
+
+    class Session:
+        def get(self, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            return Response()
+
+    with pytest.raises(ValueError, match="[Rr]edirection"):
+        lol_events.read_live_events(Session())
 
 
 def test_recorded_events_align_to_video_and_filter_outside(tmp_path):

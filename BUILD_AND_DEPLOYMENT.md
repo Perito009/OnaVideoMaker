@@ -3,9 +3,17 @@
 ## Préparation
 
 - Utiliser Windows, Python 3.11, FFmpeg fonctionnel et Inno Setup 6.
-- Installer les dépendances du projet dans l'environnement Python sélectionné :
-  `python -m pip install -r requirements.txt`.
-- Pour les tests : `python -m pip install pytest httpx`.
+- Installer les dépendances verrouillées dans l'environnement Python sélectionné :
+  `python -m pip install --require-hashes -r requirements-dev.txt`.
+- Après toute modification de `requirements.in` ou `requirements-dev.in`, régénérer les
+  verrous avec :
+  `uv pip compile --universal --python-version 3.11 --generate-hashes -o requirements.txt requirements.in`
+  et
+  `uv pip compile --universal --python-version 3.11 --generate-hashes -o requirements-dev.txt requirements-dev.in`.
+- Auditer les dépendances avec `pip-audit -r requirements.txt` et
+  `pip-audit -r requirements-dev.txt`, puis vérifier `python -m pip check`.
+- La CI régénère les verrous et échoue s'ils ne correspondent plus aux fichiers
+  `.in`.
 - Vérifier les droits et les licences des composants redistribués, notamment FFmpeg
   et ses bibliothèques. Le binaire FFmpeg local annonce `--enable-gpl` ; son
   utilisation et sa redistribution nécessitent une vérification des obligations
@@ -15,6 +23,10 @@
 ## Contrôles et build
 
 ```powershell
+python -m pip install --require-hashes -r requirements-dev.txt
+python -m pip check
+pip-audit -r requirements.txt
+pip-audit -r requirements-dev.txt
 python -m pytest tests\test_llm_providers.py tests\test_render_quality.py tests\test_lol_events.py -q
 .\build.ps1 -OutputDirectory dist-v1.4.0
 ```

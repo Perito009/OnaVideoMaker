@@ -352,21 +352,71 @@ def test_dialog_adds_chosen_meme_sound_at_playhead(qt_app, tmp_path, monkeypatch
 def test_giphy_download_uses_the_mp4_file_not_the_page_url(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
-    urls = []
+    api_response = MagicMock()
+    api_response.status_code = 200
+    api_response.json.return_value = {"data": [{
+        "url": "https://giphy.com/gifs/page",
+        "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
+    }]}
+    video_response = MagicMock()
+    video_response.status_code = 200
+    video_response.headers = {"content-length": "5"}
+    video_response.iter_content.return_value = [b"video"]
+    calls = []
 
     def fake_get(url, **kwargs):
-        urls.append(url)
-        response = MagicMock()
-        response.json.return_value = {"data": [{
-            "url": "https://giphy.com/gifs/page",
-            "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
-        }]}
-        response.content = b"video"
-        return response
+        calls.append((url, kwargs))
+        return api_response if url.startswith("https://api.giphy.com/") else video_response
 
     monkeypatch.setattr(pipeline.requests, "get", fake_get)
     assert pipeline.fetch_meme_from_web("shocked cat") == "web_shocked_cat.mp4"
-    assert urls[-1] == "https://media.giphy.com/clip.mp4"
+    assert calls[-1][0] == "https://media.giphy.com/clip.mp4"
+    assert calls[-1][1]["allow_redirects"] is False
+    assert calls[-1][1]["stream"] is True
+    assert (tmp_path / "web_shocked_cat.mp4").read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("download_url", [
+    "http://media.giphy.com/clip.mp4",
+    "https://media.giphy.com.evil.example/clip.mp4",
+])
+def test_giphy_rejects_untrusted_download_hosts(tmp_path, monkeypatch, download_url):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
+    api_response = MagicMock()
+    api_response.status_code = 200
+    api_response.json.return_value = {"data": [{
+        "images": {"original_mp4": {"mp4": download_url}},
+    }]}
+    calls = []
+    monkeypatch.setattr(pipeline.requests, "get", lambda url, **kwargs: calls.append(url) or api_response)
+    assert pipeline.fetch_meme_from_web("shocked cat") is None
+    assert calls == ["https://api.giphy.com/v1/gifs/search"]
+    assert not (tmp_path / "web_shocked_cat.mp4").exists()
+
+
+def test_giphy_rejects_redirects_and_oversized_downloads(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
+    monkeypatch.setattr(pipeline, "MAX_GIPHY_MP4_BYTES", 5)
+    api_response = MagicMock()
+    api_response.status_code = 200
+    api_response.json.return_value = {"data": [{
+        "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
+    }]}
+    video_response = MagicMock()
+    video_response.status_code = 302
+    video_response.headers = {"content-length": "6"}
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return api_response if url.startswith("https://api.giphy.com/") else video_response
+
+    monkeypatch.setattr(pipeline.requests, "get", fake_get)
+    assert pipeline.fetch_meme_from_web("shocked cat") is None
+    assert calls[-1][1]["allow_redirects"] is False
+    assert not (tmp_path / "web_shocked_cat.mp4").exists()
 
 
 def test_repeated_assets_remain_available_and_are_not_replaced_at_random():
@@ -1003,6 +1053,19 @@ def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypa
     assert "music_file" not in result
 
 
+def test_llm_plan_cannot_reference_media_outside_the_asset_inventories():
+    plan = {"clip_tone": "neutral", "cuts_to_keep": [{"start": 0, "end": 10}], "overlays": [{
+        "time": 1, "duration": 2, "meme_file": "../outside.mp4", "search_meme_query": "",
+        "sfx_file": "../outside.wav",
+    }]}
+    assets = {"available_memes": ["allowed.mp4"], "available_sfx": ["allowed.wav"]}
+    result = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10}, [], assets, llm_client=_fake_llm(plan)
+    )
+    assert result["overlays"][0]["meme_file"] == ""
+    assert result["overlays"][0]["sfx_file"] == ""
+
+
 def _fake_segments():
     word = MagicMock(word=" salut ", start=0.123, end=0.456)
     return [MagicMock(words=[word]), MagicMock(words=None)]
@@ -1215,6 +1278,18 @@ def test_requested_clip_count_reaches_the_prompt_and_the_fallback(tmp_path, monk
     assert "vidéos" not in client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
     words = [{"word": "mot", "start": float(t), "end": t + 0.5} for t in range(0, 900, 2)]
     assert len(pipeline.ensure_minimum_clips([], words, [], 900.0, 7)) == 7
+
+
+def test_agent_1_assigns_local_clip_ids_before_saving(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    client = _fake_llm({"clips": [
+        {"clip_id": "Identifiant externe", "start_time": 0, "end_time": 20},
+        {"clip_id": "Identifiant externe", "start_time": 20, "end_time": 40},
+        {"start_time": 40, "end_time": 60},
+    ]})
+    clips = pipeline.run_agent_1("texte", llm_client=client, model_name="m", video_duration=60)
+    assert [clip["clip_id"] for clip in clips] == ["clip_01", "clip_02", "clip_03"]
+    assert json.loads((tmp_path / "agent1_clips.json").read_text(encoding="utf-8")) == clips
 
 
 def test_minimum_clips_prefers_busy_windows_and_chat_peaks():

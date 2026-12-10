@@ -103,7 +103,7 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
 
 3. **Installez les dépendances**
    ```bash
-   pip install -r requirements.txt
+   python -m pip install --require-hashes -r requirements.txt
    ```
 
 4. **Lancez l'application**
@@ -168,7 +168,10 @@ OnaVideoMaker/
 ├── desktop_app.py            # Interface Windows (PySide6)
 ├── main.py                   # Pipeline d'analyse et montage
 ├── llm_providers.py          # Gestion des providers LLM
-├── requirements.txt          # Dépendances Python
+├── requirements.in           # Dépendances runtime à maintenir
+├── requirements.txt          # Verrou runtime avec hashes
+├── requirements-dev.in       # Dépendances runtime, test et audit
+├── requirements-dev.txt      # Verrou de développement avec hashes
 ├── GUIDE_CAMERA_PREVIEW.md   # Guide détaillé caméra
 ├── CHANGELOG_v1.0.4.md       # Historique des versions
 ├── assets/
@@ -231,6 +234,10 @@ brew install ffmpeg
 - Vérifiez la clé API du fournisseur choisi dans l'interface
 - Testez la connexion réseau
 - Consultez le journal de la dernière exécution dans `%APPDATA%\OnaVideoMaker\last_run.log`
+
+### Voix absente du montage
+- Écoutez la vidéo source avant de lancer le montage. Si elle contient plusieurs pistes audio, vérifiez que le microphone est audible sur la première : c'est celle utilisée pour la transcription et le rendu.
+- Si la voix n'a pas été enregistrée, l'export ne peut pas la récupérer.
 
 ### Problème de mèmes
 - Assurez-vous que `assets/memes/` contient des fichiers PNG/GIF

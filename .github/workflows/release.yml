@@ -19,7 +19,32 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt pytest httpx
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+
+      - name: Verify dependency locks
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:TEMP "requirements-runtime.txt"
+          $development = Join-Path $env:TEMP "requirements-development.txt"
+          uv pip compile --quiet --universal --python-version 3.11 --generate-hashes --no-header --output-file $runtime requirements.in
+          if ($LASTEXITCODE -ne 0) { throw "Runtime lock generation failed." }
+          uv pip compile --quiet --universal --python-version 3.11 --generate-hashes --no-header --output-file $development requirements-dev.in
+          if ($LASTEXITCODE -ne 0) { throw "Development lock generation failed." }
+          $expectedRuntime = (Get-Content requirements.txt | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $actualRuntime = (Get-Content $runtime | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $expectedDevelopment = (Get-Content requirements-dev.txt | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $actualDevelopment = (Get-Content $development | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          Remove-Item -LiteralPath $runtime, $development -Force
+          if ($expectedRuntime -cne $actualRuntime) { throw "requirements.txt is out of date." }
+          if ($expectedDevelopment -cne $actualDevelopment) { throw "requirements-dev.txt is out of date." }
+
+      - name: Verify installed dependency consistency
+        run: python -m pip check
+
+      - name: Audit locked dependencies
+        run: |
+          pip-audit -r requirements.txt
+          pip-audit -r requirements-dev.txt
 
       - name: Verify release tag
         shell: pwsh
