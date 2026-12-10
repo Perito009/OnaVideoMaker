@@ -1612,6 +1612,47 @@ def test_gaming_clip_without_action_is_limited_to_three_minutes():
     assert clip["end_time"] == 190
 
 
+def test_action_runs_merge_short_gaps_and_ignore_weak_noise():
+    scores = [1.0] * 8 + [2.0] * 20 + [1.0] * 8 + [2.0] * 20 + [1.0] * 40 + [1.3] * 20
+    assert pipeline.find_action_runs(scores, fps=4) == [(2.0, 14.0)]
+
+
+def test_clip_is_extended_to_include_whole_fight():
+    clip = {"start_time": 100.0, "end_time": 140.0}
+    actions = pipeline.extend_clip_to_action(clip, [(90.0, 110.0), (130.0, 160.0), (170.0, 200.0)], 600)
+    assert (clip["start_time"], clip["end_time"]) == (88.0, 161.5)
+    assert actions == [(90.0, 110.0), (130.0, 160.0)]
+
+
+def test_fight_extension_is_bounded():
+    clip = {"start_time": 100.0, "end_time": 270.0}
+    pipeline.extend_clip_to_action(clip, [(50.0, 120.0), (260.0, 400.0)], 600)
+    assert (clip["start_time"], clip["end_time"]) == (100.0, 280.0)
+
+
+def test_clip_bounds_do_not_cut_sentences():
+    words = [{"start": 8.0, "end": 9.0}, {"start": 9.1, "end": 10.5},
+             {"start": 29.0, "end": 30.0}, {"start": 30.1, "end": 31.5}]
+    clip = {"start_time": 9.5, "end_time": 30.0}
+    pipeline.snap_clip_to_speech(clip, words, 100)
+    assert (clip["start_time"], clip["end_time"]) == pytest.approx((7.9, 31.8))
+
+
+def test_overlapping_extended_clips_are_merged_or_trimmed():
+    clips = [{"clip_id": "a", "start_time": 0, "end_time": 50, "viral_score": 6, "action_intervals": [[40, 50]]},
+             {"clip_id": "b", "start_time": 45, "end_time": 90, "viral_score": 8, "action_intervals": [[45, 60]]},
+             {"clip_id": "c", "start_time": 80, "end_time": 300, "viral_score": 9}]
+    result = pipeline.resolve_clip_overlaps(clips)
+    assert [(c["clip_id"], c["start_time"], c["end_time"]) for c in result] == [("b", 0, 90), ("c", 90, 300)]
+    assert result[0]["action_intervals"] == [[40, 50], [45, 60]]
+
+
+def test_jump_cuts_keep_silent_action():
+    cuts = [{"start": 0.0, "end": 5.0}, {"start": 20.0, "end": 30.0}]
+    assert pipeline.keep_action_in_cuts(cuts, [[103.0, 115.0]], 100.0, 30.0) == [
+        {"start": 0.0, "end": 15.0}, {"start": 20.0, "end": 30.0}]
+
+
 def test_gameplay_crop_defaults_to_full_frame_and_is_clamped():
     crop = desktop_app.Worker._gameplay_crop
     assert crop({}) == "iw:ih:0:0"

@@ -757,6 +757,10 @@ def run_agent_1(prompt_payload_text: str, *, llm_client: OpenAI | None = None, m
         "les événements locaux fournis, même sans pic de chat. Pour chaque clip dont le début "
         "d'une action est identifiable, ajoute action_start_time en secondes absolues ; sinon omets ce champ. "
         "Un horodatage de kill n'indique pas forcément le début du combat. "
+        "Pour un combat (teamfight, gank, poursuite, solo kill), l'extrait doit couvrir TOUTE la séquence : "
+        "commence quelques secondes avant l'engagement et termine seulement quand le combat est résolu "
+        "(morts, fuite ou retour au calme), quitte à dépasser 55 secondes (jusqu'à 120 secondes). "
+        "Ne coupe jamais un combat en plein milieu. "
         "Ne prétends pas avoir vu la vidéo : seules les données textuelles sont fournies."
         if gaming_mode else ""
     )
@@ -799,6 +803,175 @@ def preserve_gaming_action_context(clip: dict, video_duration: float) -> None:
     clip["start_time"] = max(0.0, start, end - 180.0)
     clip["end_time"] = end
     validate_clip_times(clip, video_duration)
+
+
+ACTION_SAMPLE_FPS = 4
+ACTION_CONTEXT_SEC = 45.0
+ACTION_MAX_BEFORE_SEC = 30.0
+ACTION_MAX_AFTER_SEC = 40.0
+MAX_GAMING_CLIP_SEC = 180.0
+
+
+def _ffmpeg_stdout(args: list[str]) -> bytes | None:
+    cmd = [FFMPEG, "-v", "error", *args]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and shutil.which("ffmpeg"):
+        cmd[0] = shutil.which("ffmpeg")
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def measure_action_activity(video_path: Path, start: float, end: float, camera: dict | None = None):
+    """Score d'intensité (mouvement de l'image de jeu + volume sonore) échantillonné à ACTION_SAMPLE_FPS.
+
+    Chaque signal est normalisé par sa médiane sur la fenêtre : 1.0 = niveau habituel autour du clip.
+    Retourne None si la vidéo est illisible.
+    """
+    import numpy as np
+
+    fps, width, height = ACTION_SAMPLE_FPS, 96, 54
+    window = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(video_path)]
+    raw = _ffmpeg_stdout([*window, "-an", "-vf", f"fps={fps},scale={width}:{height},format=gray",
+                          "-f", "rawvideo", "-"])
+    count = len(raw) // (width * height) if raw else 0
+    if count < 3:
+        return None
+    frames = np.frombuffer(raw[:count * width * height], np.uint8).reshape(count, height, width).astype(np.float32)
+    if camera:
+        # La webcam bouge en permanence : elle ne doit pas compter comme de l'action en jeu
+        x0, y0 = int(camera["cam_x"] * width / 1920), int(camera["cam_y"] * height / 1080)
+        x1 = int(math.ceil((camera["cam_x"] + camera["cam_w"]) * width / 1920))
+        y1 = int(math.ceil((camera["cam_y"] + camera["cam_h"]) * height / 1080))
+        frames[:, y0:y1, x0:x1] = 0
+    motion = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
+    motion = np.concatenate([motion[:1], motion])
+    score = motion / max(float(np.median(motion)), 1e-6)
+
+    rate = 8000
+    pcm = _ffmpeg_stdout([*window, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"])
+    if pcm:
+        samples = np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16).astype(np.float32)
+        step = rate // fps
+        blocks = min(count, len(samples) // step)
+        if blocks >= 3:
+            rms = np.sqrt((samples[:blocks * step].reshape(blocks, step) ** 2).mean(axis=1))
+            loudness = np.ones(count, np.float32)
+            loudness[:blocks] = rms / max(float(np.median(rms)), 1e-6)
+            score = 0.6 * score + 0.4 * loudness
+    kernel = np.ones(3 * fps) / (3 * fps)
+    return np.convolve(score, kernel, mode="same").tolist()
+
+
+def find_action_runs(scores: list[float], fps: float = ACTION_SAMPLE_FPS, threshold: float = 1.25,
+                     max_gap: float = 4.0, min_length: float = 3.0, min_peak: float = 1.6) -> list[tuple[float, float]]:
+    """Séquences d'action (en secondes relatives) : score au-dessus du seuil, trous courts fusionnés."""
+    runs = []
+    begin = None
+    for index, value in enumerate([*scores, 0.0]):
+        if value >= threshold and begin is None:
+            begin = index
+        elif value < threshold and begin is not None:
+            if runs and (begin - runs[-1][1]) / fps <= max_gap:
+                runs[-1] = (runs[-1][0], index)
+            else:
+                runs.append((begin, index))
+            begin = None
+    return [(a / fps, b / fps) for a, b in runs
+            if (b - a) / fps >= min_length and max(scores[a:b]) >= min_peak]
+
+
+def extend_clip_to_action(clip: dict, runs: list[tuple[float, float]], video_duration: float,
+                          max_before: float = ACTION_MAX_BEFORE_SEC, max_after: float = ACTION_MAX_AFTER_SEC,
+                          max_length: float = MAX_GAMING_CLIP_SEC) -> list[tuple[float, float]]:
+    """Élargit le clip pour ne pas couper une séquence d'action en cours à son début ou à sa fin.
+
+    `runs` est en secondes absolues. Retourne les séquences d'action contenues dans le clip final.
+    """
+    start, end = float(clip["start_time"]), float(clip["end_time"])
+    new_start, new_end = start, end
+    for run_start, run_end in runs:
+        if run_start < end <= run_end:
+            new_end = max(new_end, min(run_end + 1.5, end + max_after, video_duration))
+        if run_start <= start < run_end:
+            new_start = min(new_start, max(run_start - 2.0, start - max_before, 0.0))
+    # La fin du combat est prioritaire sur le contexte avant l'engagement
+    new_end = min(new_end, max(end, start + max_length))
+    new_start = max(new_start, new_end - max_length)
+    clip["start_time"], clip["end_time"] = new_start, new_end
+    return [(max(a, new_start), min(b, new_end)) for a, b in runs if a < new_end and b > new_start]
+
+
+def snap_clip_to_speech(clip: dict, words: list[dict], video_duration: float, max_shift: float = 3.0) -> None:
+    """Évite de couper une phrase en plein milieu au début ou à la fin du clip."""
+    start, end = float(clip["start_time"]), float(clip["end_time"])
+    for speech_start, speech_end in _speech_intervals(words):
+        if speech_start < start < speech_end and start - speech_start <= max_shift:
+            start = max(0.0, speech_start - 0.1)
+        if speech_start < end < speech_end and speech_end - end <= max_shift:
+            end = min(video_duration, speech_end + 0.3)
+    if end - start <= MAX_GAMING_CLIP_SEC:
+        clip["start_time"], clip["end_time"] = start, end
+
+
+def refine_gaming_clip(video_path: Path, clip: dict, words: list[dict], video_duration: float,
+                       camera: dict | None = None) -> bool:
+    """Ajuste les bornes d'un clip gaming : séquence de combat complète, puis coupe propre sur la parole.
+
+    Retourne False si la vidéo n'a pas pu être analysée (seul l'ajustement sur la parole est appliqué).
+    """
+    start, end = float(clip["start_time"]), float(clip["end_time"])
+    window_start = max(0.0, start - ACTION_CONTEXT_SEC)
+    window_end = min(video_duration, end + ACTION_CONTEXT_SEC)
+    scores = measure_action_activity(video_path, window_start, window_end, camera)
+    analysed = scores is not None
+    if analysed:
+        runs = [(window_start + a, window_start + b) for a, b in find_action_runs(scores)]
+        actions = extend_clip_to_action(clip, runs, video_duration)
+        if actions:
+            clip["action_intervals"] = [[a, b] for a, b in actions]
+    snap_clip_to_speech(clip, words, video_duration)
+    validate_clip_times(clip, video_duration)
+    return analysed
+
+
+def resolve_clip_overlaps(clips: list[dict], max_length: float = MAX_GAMING_CLIP_SEC) -> list[dict]:
+    """Fusionne (ou à défaut raccourcit) les clips qui se chevauchent après élargissement."""
+    result = []
+    for clip in sorted(clips, key=lambda item: float(item["start_time"])):
+        if result and float(clip["start_time"]) < float(result[-1]["end_time"]):
+            previous = result[-1]
+            end = max(float(previous["end_time"]), float(clip["end_time"]))
+            if end - float(previous["start_time"]) <= max_length:
+                best, other = ((clip, previous) if (clip.get("viral_score") or 0) > (previous.get("viral_score") or 0)
+                               else (previous, clip))
+                merged = dict(best, start_time=previous["start_time"], end_time=end)
+                for key in ("protected_game_event", "action_start_time"):
+                    if merged.get(key) is None and other.get(key) is not None:
+                        merged[key] = other[key]
+                actions = (previous.get("action_intervals") or []) + (clip.get("action_intervals") or [])
+                if actions:
+                    merged["action_intervals"] = actions
+                result[-1] = merged
+                continue
+            clip = dict(clip, start_time=float(previous["end_time"]))
+            if float(clip["end_time"]) - float(clip["start_time"]) < 5.0:
+                continue
+        result.append(clip)
+    return result
+
+
+def keep_action_in_cuts(cuts: list[dict], actions: list[list[float]], clip_start: float,
+                        clip_duration: float) -> list[dict]:
+    """Réintègre dans les jump cuts les passages d'action (souvent sans parole) que l'IA aurait coupés."""
+    intervals = [(float(cut["start"]), float(cut["end"])) for cut in cuts]
+    intervals += [(max(0.0, a - clip_start), min(clip_duration, b - clip_start)) for a, b in actions]
+    merged = []
+    for start, end in sorted(item for item in intervals if item[1] > item[0]):
+        if merged and start <= merged[-1][1] + 0.05:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [{"start": start, "end": end} for start, end in merged]
 
 
 MIN_CLIPS = 3

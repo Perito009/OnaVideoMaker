@@ -1531,6 +1531,20 @@ class Worker(QObject):
                     pipeline.preserve_gaming_action_context(clip, video_duration)
             if game_events:
                 clips = lol_events.add_event_clips(clips, game_events, video_duration)
+            if gaming and clips:
+                self.log.emit("[Gaming] Analyse de l'action pour inclure chaque combat en entier…")
+                camera = {key: cfg[key] for key in ("cam_w", "cam_h", "cam_x", "cam_y") if key in cfg}
+                for clip in clips:
+                    self._check()
+                    before = (float(clip["start_time"]), float(clip["end_time"]))
+                    if not pipeline.refine_gaming_clip(self.video, clip, words, video_duration,
+                                                       camera if len(camera) == 4 else None):
+                        self.log.emit(f"[Gaming] Analyse de l'action impossible pour {clip.get('clip_id')}.")
+                    elif before != (clip["start_time"], clip["end_time"]):
+                        self.log.emit(
+                            f"[Gaming] {clip.get('clip_id')} : {before[0]:.1f}–{before[1]:.1f}s → "
+                            f"{clip['start_time']:.1f}–{clip['end_time']:.1f}s")
+                clips = pipeline.resolve_clip_overlaps(clips)
             self.progress.emit(40)
             before_fallback = len(clips)
             clips = pipeline.ensure_minimum_clips(clips, words, peaks, video_duration, clip_count)
@@ -1598,6 +1612,14 @@ class Worker(QObject):
                 if gaming and (clip.get("action_start_time") is not None or clip.get("protected_game_event")):
                     plan["cuts_to_keep"] = [{"start": 0.0, "end": float(clip["end_time"]) - float(clip["start_time"])}]
                     plan["crossfades"] = []
+                elif gaming and clip.get("action_intervals"):
+                    clip_duration = float(clip["end_time"]) - float(clip["start_time"])
+                    cuts = pipeline.keep_action_in_cuts(
+                        plan.get("cuts_to_keep") or [{"start": 0.0, "end": clip_duration}],
+                        clip["action_intervals"], float(clip["start_time"]), clip_duration)
+                    if cuts != plan.get("cuts_to_keep"):
+                        plan["cuts_to_keep"] = cuts
+                        plan["crossfades"] = []
                 removed = pipeline.prune_invisible_overlays(plan, float(clip["end_time"]) - float(clip["start_time"]))
                 if removed:
                     self.log.emit(f"{removed} mème(s) invisible(s) au rendu retiré(s) du plan.")

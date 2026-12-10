@@ -6,6 +6,11 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ## [Unreleased]
 
+### Amélioré
+- Mode gaming : les combats sont inclus en entier. Le début et la fin de chaque clip sont ajustés à partir du mouvement à l'image (hors webcam) et du volume sonore, jusqu'à 30 s avant et 40 s après, dans une limite de 3 min.
+- Les passages d'action sans parole ne sont plus supprimés par les jump cuts.
+- Les clips ne coupent plus une phrase en plein milieu au début ou à la fin.
+
 ### À Venir
 - 🌍 Export directe vers TikTok/Instagram
 - 🎬 Support Twitch API pour VOD temps réel
