@@ -6,6 +6,20 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ## [Unreleased]
 
+### À Venir
+- 🌍 Export directe vers TikTok/Instagram
+- 🎬 Support Twitch API pour VOD temps réel
+- 🎨 Templates de montage personnalisés
+- 📊 Analyses d'audience avancées
+- 🔧 Extension VSCode pour configuration
+
+---
+
+## [1.5.0] - Préparation de la release
+
+### Ajouté
+- Style « Réaction streamer » : webcam et jeu à parts égales en mode Gaming, avec des sous-titres courts et animés.
+
 ### Amélioré
 - « Nombre de vidéos » va maintenant de 3 à 20.
 - La case « Vérifier chaque plan avant le rendu » est supprimée : elle faisait doublon avec « Choisir et placer mes mèmes pour chaque clip », qui ouvre le même studio avant chaque rendu.
@@ -24,13 +38,6 @@ Toutes les modifications notables sont documentées dans ce fichier.
 - Les mèmes placés automatiquement ne recouvrent plus les sous-titres : ils sont décalés juste au-dessus (ou en dessous si la place manque).
 - Les clips des modes gaming et normal sont exportés avec des pixels carrés (SAR 1:1), comme le mode gameplay seul.
 - Un sous-titre n'affiche plus un mot coupé comme « 'est » quand le clip commence au milieu d'une élision : le mot complet « c'est » est affiché.
-
-### À Venir
-- 🌍 Export directe vers TikTok/Instagram
-- 🎬 Support Twitch API pour VOD temps réel
-- 🎨 Templates de montage personnalisés
-- 📊 Analyses d'audience avancées
-- 🔧 Extension VSCode pour configuration
 
 ---
 

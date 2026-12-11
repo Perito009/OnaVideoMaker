@@ -4,7 +4,7 @@
 
 [Setup]
 AppName=OnaVideoMaker
-AppVersion=1.4.0
+AppVersion=1.5.0
 DefaultDirName={autopf}\OnaVideoMaker
 DefaultGroupName=OnaVideoMaker
 OutputDir=dist

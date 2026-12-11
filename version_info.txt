@@ -2,8 +2,8 @@
 # Métadonnées affichées dans Propriétés > Détails de OnaVideoMaker.exe
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 4, 0, 0),
-    prodvers=(1, 4, 0, 0),
+    filevers=(1, 5, 0, 0),
+    prodvers=(1, 5, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
         '040C04B0',
         [StringStruct('CompanyName', 'OnaVideoMaker'),
          StringStruct('FileDescription', 'OnaVideoMaker - Studio de clipping IA'),
-         StringStruct('FileVersion', '1.4.0'),
+         StringStruct('FileVersion', '1.5.0'),
          StringStruct('InternalName', 'OnaVideoMaker'),
          StringStruct('LegalCopyright', 'Copyright (c) OnaVideoMaker'),
          StringStruct('OriginalFilename', 'OnaVideoMaker.exe'),
          StringStruct('ProductName', 'OnaVideoMaker'),
-         StringStruct('ProductVersion', '1.4.0')])
+         StringStruct('ProductVersion', '1.5.0')])
     ]),
     VarFileInfo([VarStruct('Translation', [0x040C, 1200])])
   ]
