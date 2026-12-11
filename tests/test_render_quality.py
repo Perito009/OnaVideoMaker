@@ -88,6 +88,39 @@ def test_visual_style_is_off_by_default_and_filters_are_empty():
     assert pipeline.enhancements.subtitle_animation_tags("") == ""
 
 
+def test_streamer_reaction_gaming_gives_the_facecam_half_the_frame(tmp_path, monkeypatch):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    source = tmp_path / "source.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        "color=blue:s=320x180:r=15:d=1,drawbox=x=240:y=0:w=80:h=60:color=red:t=fill",
+        "-c:v", "libx264", str(source),
+    ], capture_output=True, check=True)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "ENHANCEMENT_PRESET", "streamer_reaction")
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "reaction.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        source, {"clip_id": "reaction", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}]},
+        [{"word": word, "start": i * 0.15, "end": (i + 1) * 0.15}
+         for i, word in enumerate(("quelle", "action", "incroyable"))],
+        output, detected_camera={"cam_x": 1440, "cam_y": 0, "cam_w": 480, "cam_h": 360}, mode="gaming",
+    )
+    frame = _frame_at(output, 0.13)
+    assert frame[940, 540, 0] > 180 and frame[980, 540, 2] > 180
+    red, green, blue = frame.transpose(2, 0, 1)
+    yellow_rows, _ = np.where((red > 200) & (green > 150) & (blue < 130))
+    assert yellow_rows.size > 500
+    assert 960 < yellow_rows.min() <= yellow_rows.max() < 1120
+    ass = (tmp_path / "reaction" / "subs.ass").read_text(encoding="utf-8")
+    captions = [line.split(",", 9)[-1] for line in ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(captions) == 2
+    assert "QUELLE" in captions[0] and "ACTION" in captions[0] and "INCROYABLE" in captions[1]
+
+
 def test_social_subtitles_stay_above_mobile_controls_and_highlight_only_spoken_word(tmp_path):
     ffmpeg = shutil.which(pipeline.FFMPEG)
     if not ffmpeg:

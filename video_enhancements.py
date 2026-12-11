@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 SUBTITLE_BOTTOM_MARGIN = 365
+DEFAULT_FACECAM_HEIGHT = 624
 _SUBTITLE_BASELINE = 1920 - SUBTITLE_BOTTOM_MARGIN
 
 COLOR_GRADING_PRESETS = {
@@ -41,6 +42,7 @@ ANIMATED_SUBTITLE_STYLES = {
     "slide_bottom": {"desc": "Glissé court dans le cadre",
                      "tags": rf"\move(540,{_SUBTITLE_BASELINE + 34},540,{_SUBTITLE_BASELINE},0,100)"},
     "wave": {"desc": "Rebond", "tags": r"\t(0,80,\fscx106\fscy106)\t(80,180,\fscx100\fscy100)"},
+    "reaction_pop": {"desc": "Pop expressif", "tags": r"\fscx90\fscy90\t(0,65,\fscx106\fscy106)\t(65,140,\fscx100\fscy100)"},
 }
 
 QUICK_UPGRADE_PRESETS = {
@@ -52,6 +54,8 @@ QUICK_UPGRADE_PRESETS = {
                "stabilization": False, "desc": "TikTok/Instagram"},
     "dynamic": {"color_grading": "vibrant", "special_effects": ["cinematic_zoom"], "animated_subs": "wave",
                 "stabilization": False, "desc": "Dynamique (zoom lent)"},
+    "streamer_reaction": {"color_grading": "vibrant", "animated_subs": "reaction_pop",
+                          "facecam_height": 960, "desc": "Réaction streamer"},
 }
 
 

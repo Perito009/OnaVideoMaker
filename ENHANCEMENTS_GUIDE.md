@@ -8,6 +8,7 @@ Disponible dans l'application : **Mode de montage → Style visuel**. Par défau
 | Optimisé gameplay (`gaming`) | Froid | Accent RVB au début des zooms planifiés, espacé d'au moins 2 s | Pop léger | Non |
 | TikTok/Instagram (`social`) | Vif | Flou de mouvement léger, priorité à l'image courante | Glissé court dans le cadre | Non |
 | Dynamique (`dynamic`) | Vif | Zoom progressif sur la durée du clip (jusqu'à 6 %) | Rebond léger | Non |
+| Réaction streamer (`streamer_reaction`) | Vif | Webcam et jeu à parts égales en mode Gaming | Majuscules, contour épais et pop court | Non |
 
 ## Détails
 
@@ -15,11 +16,12 @@ Disponible dans l'application : **Mode de montage → Style visuel**. Par défau
 - **Effets** : filtres FFmpeg réels (`rgbashift`, `zoompan`, `tmix`, `drawbox`). Le zoom lent force 30 images/s sur le clip.
 - **Stabilisation** : deux passes `vidstabdetect` / `vidstabtransform` sur le clip assemblé. Le recadrage supplémentaire est fixé à 4 % de zoom et l'amplitude des corrections est limitée. Si `vidstab` est absent du FFmpeg, la stabilisation est ignorée avec un message et le rendu continue.
 - **Sous-titres** : seul le mot prononcé passe en jaune, selon les horodatages Whisper. Les groupes visent au moins 0,6 s de lecture, dans la limite du texte affichable et sans déborder sur le groupe suivant ni sur la fin du clip. Les sous-titres restent au-dessus des commandes mobiles ; les groupes très courts ne sont pas animés.
+- **Réaction streamer** : sélectionne le mode **Gaming**, ajuste le cadrage de la webcam dans l'aperçu, puis choisis ce style. La webcam prend la moitié haute et les sous-titres courts s'affichent juste sous la séparation. Les zooms et mèmes restent ceux du plan de montage. En montage normal, le style conserve le plein écran et affiche ses sous-titres en bas.
 
 ## Utilisation en ligne de commande
 
 ```powershell
-$env:ENHANCEMENT_PRESET = "social"   # cinematic, gaming, social, dynamic ; vide = désactivé
+$env:ENHANCEMENT_PRESET = "social"   # cinematic, gaming, social, dynamic, streamer_reaction ; vide = désactivé
 python main.py
 ```
 

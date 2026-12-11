@@ -114,7 +114,7 @@ CRF_PROFILES = {
     "fast": {"crf": 24, "preset": "faster", "audio": "128k", "desc": "Web/Mobile (compression max)"},
 }
 
-# Style visuel optionnel (cinematic, gaming, social, dynamic) ; vide = rendu historique inchangé
+# Style visuel optionnel ; vide = aucun effet de style.
 ENHANCEMENT_PRESET = os.getenv("ENHANCEMENT_PRESET", "")
 
 # Coordonnées de recadrage sur ta source 1920x1080 : "largeur:hauteur:x:y"
@@ -1439,8 +1439,10 @@ def _highlight_subtitle_word(word: _SubtitleWord, group_start: int, group_end: i
 
 
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path,
-                        animation: str = "") -> None:
+                        animation: str = "", *, reaction: bool = False, near_split: bool = False) -> None:
     """Génère des sous-titres lisibles sur une toile verticale 1080x1920."""
+    font, size, outline = ("Arial Black", 98, 9) if reaction else ("Arial", 68, 4)
+    margin = 810 if near_split else enhancements.SUBTITLE_BOTTOM_MARGIN
     header = f"""[Script Info]
 Title: OnaVideoMaker Clip
 ScriptType: v4.00+
@@ -1450,14 +1452,17 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,68,&H00FFFFFF,&H004DD8FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,{enhancements.SUBTITLE_BOTTOM_MARGIN},1
+Style: Default,{font},{size},&H00FFFFFF,&H004DD8FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,{outline},2,2,100,100,{margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     words = _subtitle_words(words_data, clip_start, clip_end)
+    if reaction:
+        words = [word._replace(text=word.text.upper()) for word in words]
     clip_end_cs = round((clip_end - clip_start) * 100)
-    min_read_cs = 60
+    min_read_cs, max_chars, max_words = (38, 22, 2) if reaction else (60, 36, 6)
+    min_anim_cs = 24 if reaction else 45
     events = []
     i = 0
     while i < len(words):
@@ -1469,9 +1474,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             word = words[j]
             new_length = length + len(word.text) + 1
             if word.start != words[j - 1].start and (
-                word.start - spoken_end > 45 or word.start - start > 220 or new_length > 36 or j - i >= 6
+                word.start - spoken_end > 45 or word.start - start > 220 or new_length > max_chars or j - i >= max_words
                 or (word.start - start >= min_read_cs
-                    and (j - i >= 3 or words[j - 1].text.endswith((".", "!", "?", "…"))))
+                    and (reaction or j - i >= 3 or words[j - 1].text.endswith((".", "!", "?", "…"))))
             ):
                 break
             length = new_length
@@ -1485,7 +1490,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 _highlight_subtitle_word(words[k], start, end, words[k + 1].start if k + 1 < j else end)
                 for k in range(i, j)
             )
-            anim_tags = enhancements.subtitle_animation_tags(animation) if end - start >= 45 else ""
+            anim_tags = enhancements.subtitle_animation_tags(animation) if end - start >= min_anim_cs else ""
             events.append(f"Dialogue: 0,{format_ass_time(start / 100)},{format_ass_time(end / 100)},"
                           f"Default,,0,0,0,,{anim_tags}{text}")
         i = j
@@ -1684,6 +1689,8 @@ def render_clip_with_ffmpeg(
 
     # 1b. Style visuel optionnel (stabilisation avant recadrage)
     enh_preset = enhancements.get_preset(ENHANCEMENT_PRESET)
+    reaction = "facecam_height" in enh_preset
+    reaction_split = reaction and mode == "gaming"
     source_height = get_video_height(source_video)
     if enh_preset:
         print(f"[Style] Preset « {ENHANCEMENT_PRESET} » : {enhancements.get_enhancement_summary(enh_preset)}")
@@ -1703,7 +1710,7 @@ def render_clip_with_ffmpeg(
             mapped_words.append({"word": word["word"], "start": start, "end": end})
     mapped_words.sort(key=lambda word: word["start"])
     build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path,
-                        animation=enh_preset.get("animated_subs", ""))
+                        animation=enh_preset.get("animated_subs", ""), reaction=reaction, near_split=reaction_split)
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
 
     # 3. Préparer les entrées FFmpeg (vidéo source + mèmes locaux ou web + SFX) - v1.2.0 Fix MP4 memes
@@ -1806,9 +1813,10 @@ def render_clip_with_ffmpeg(
             else:
                 cam_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{cam_zoom_expr})"
 
+    cam_height = enh_preset.get("facecam_height", enhancements.DEFAULT_FACECAM_HEIGHT)
+    game_height = 1920 - cam_height if mode == "gaming" else 1920
     cam_zoom = (f",scale=w='trunc(iw*({cam_zoom_expr})/2)*2':h='trunc(ih*({cam_zoom_expr})/2)*2':eval=frame,"
-                "crop=1080:624:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
-    game_height = 1296 if mode == "gaming" else 1920
+                f"crop=1080:{cam_height}:(iw-ow)/2:(ih-oh)/2") if cam_zoom_expr != "1.0" else ""
     game_zoom = (f",scale=w='trunc(iw*({game_zoom_expr})/2)*2':h='trunc(ih*({game_zoom_expr})/2)*2':eval=frame,"
                  f"crop=1080:{game_height}:(iw-ow)/2:(ih-oh)/2") if game_zoom_expr != "1.0" else ""
     
@@ -1827,10 +1835,10 @@ def render_clip_with_ffmpeg(
     if mode == "gaming":
         filter_parts = [
             f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
-            f"scale=1080:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:624{cam_zoom},"
+            f"scale=1080:{cam_height}:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:{cam_height}{cam_zoom},"
             f"{sharpen}{color_enhance}[cam]",
             f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
-            f"scale=1080:1296:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1296{game_zoom},"
+            f"scale=1080:{game_height}:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:{game_height}{game_zoom},"
             f"{sharpen}{color_enhance}[game]",
             "[cam][game]vstack=inputs=2[base_v]",
         ]

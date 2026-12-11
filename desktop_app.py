@@ -688,7 +688,10 @@ class VideoPreviewCanvas(QWidget):
                                   image.width() * w / 1920, image.height() * h / 1080)
                 camera = crop("cam", (1320, 800, 330, 280))
                 game = crop("game", (0, 0, 1920, 1080)) if self.cfg.get("game_custom") else source
-                cam_height = canvas.height() * 624 / 1920
+                style = pipeline.enhancements.get_preset(self.cfg.get("enhancement", ""))
+                cam_height = canvas.height() * style.get(
+                    "facecam_height", pipeline.enhancements.DEFAULT_FACECAM_HEIGHT,
+                ) / 1920
                 self._draw_cover(painter, image, QRectF(canvas.x(), canvas.y(), canvas.width(), cam_height), camera)
                 self._draw_cover(painter, image, QRectF(canvas.x(), canvas.y() + cam_height,
                                                         canvas.width(), canvas.height() - cam_height), game)
