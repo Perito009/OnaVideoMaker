@@ -546,7 +546,7 @@ def _transcribe_words(model: WhisperModel, video_path: Path, on_gpu: bool) -> li
 
     Mesuré sur 3 min d'audio (CPU, modèle small) : 107 s → 20 s.
     """
-    options = {"language": "fr", "word_timestamps": True, "beam_size": 1}
+    options = {"language": None, "word_timestamps": True, "beam_size": 1}
     if BatchedInferencePipeline is not None:
         try:
             segments, _ = BatchedInferencePipeline(model).transcribe(
@@ -613,7 +613,7 @@ def transcribe_video(
         signature = f"{video_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
     except OSError:
         signature = str(video_path)
-    fingerprint = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:10]
+    fingerprint = hashlib.sha1(f"auto-language|{signature}".encode("utf-8")).hexdigest()[:10]
     cache_file = WORK_DIR / f"{video_path.stem}_{fingerprint}_{model_size}_words.json"
     if cache_file.exists():
         print(f"[Cache] Transcription chargée depuis {cache_file.name}")
@@ -1036,6 +1036,7 @@ Règles strictes :
 - Jump cuts : liste les intervalles à conserver dans "cuts_to_keep". Élimine les silences > 0.7s. Si aucun silence notable n'est présent, garde [{"start": 0.0, "end": durée_totale}].
 - Zooms : ajoute des entrées dans "zoom_events" (max 1 zoom toutes les 6 secondes).
 - Crossfades : indique les coupures à adoucir dans "crossfades" (durée: 0.2-0.5s). Elles produisent des fondus au noir et audio sans raccourcir la timeline.
+- Si "continuous_gameplay" est vrai, remplace les trois règles ci-dessus : garde un seul intervalle continu dans "cuts_to_keep", de la préparation immédiate de l'action à la fin de la réaction. Garde le combat et les silences utiles ; retire seulement l'attente avant l'action et les digressions après la réaction. Ne coupe pas une phrase en deux. Laisse "crossfades" et "zoom_events" vides : aucune webcam, priorité à la lisibilité du jeu. Déduis les repères des paroles fournies ; ne prétends pas avoir vu les images.
 - Ton avant tout : classe le clip en "serious", "funny" ou "neutral" d'après son titre, sa raison et sa transcription. N'utilise jamais viral_score seul pour décider du ton.
 - Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. Privilégie la pertinence au contexte et au ton avant la diversité. Si plusieurs choix conviennent aussi bien, préfère ceux qui ne figurent pas dans "used_assets" ou "used_search_queries" ; sinon, tu peux réutiliser un choix pertinent.
   1. Choisis un mème uniquement s'il correspond au moment et au ton. Consulte "asset_descriptions" si disponible. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo, cherche un mème précis avec "search_meme_query" ou n'ajoute pas d'overlay.
@@ -1251,7 +1252,8 @@ def fetch_meme_from_web(query: str) -> str | None:
 
 def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_assets: dict | None = None,
                 llm_client: OpenAI | None = None, model_name: str | None = None,
-                *, disable_memes: bool = False, disable_sfx: bool = False) -> dict:
+                *, disable_memes: bool = False, disable_sfx: bool = False,
+                continuous_gameplay: bool = False) -> dict:
     start_t = float(clip_info["start_time"])
     end_t = float(clip_info["end_time"])
     duration = round(end_t - start_t, 2)
@@ -1285,6 +1287,7 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             "hook_title": clip_info.get("hook_title", ""),
             "clip_reason": clip_info.get("reason", ""),
             "viral_score": clip_info.get("viral_score", 7.0),
+            "continuous_gameplay": continuous_gameplay,
             "words": relative_words,
             "assets": assets,
             "asset_descriptions": descriptions,
@@ -1323,6 +1326,23 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
     plan.setdefault("crossfades", [])
     plan.setdefault("overlays", [])
     plan.setdefault("clip_tone", "neutral")
+
+    if continuous_gameplay:
+        cuts = plan["cuts_to_keep"]
+        validate_cut_times(cuts, end_t - start_t)
+        if len(cuts) > 1:
+            print("[Gameplay] Coupes internes retirées pour conserver l'action et la réaction.")
+        selected = {
+            "start_time": start_t + min(float(cut["start"]) for cut in cuts),
+            "end_time": min(end_t, start_t + max(float(cut["end"]) for cut in cuts)),
+        }
+        snap_clip_to_speech(selected, words_data, end_t, max_shift=1.5)
+        plan["cuts_to_keep"] = [{
+            "start": max(0.0, selected["start_time"] - start_t),
+            "end": selected["end_time"] - start_t,
+        }]
+        plan["crossfades"] = []
+        plan["zoom_events"] = []
 
     music = plan.get("music_file", "")
     if not music_enabled:
@@ -1476,7 +1496,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if word.start != words[j - 1].start and (
                 word.start - spoken_end > 45 or word.start - start > 220 or new_length > max_chars or j - i >= max_words
                 or (word.start - start >= min_read_cs
-                    and (reaction or j - i >= 3 or words[j - 1].text.endswith((".", "!", "?", "…"))))
+                    and (reaction or words[j - 1].text.endswith((".", "!", "?", "…"))))
             ):
                 break
             length = new_length
@@ -1689,6 +1709,7 @@ def render_clip_with_ffmpeg(
 
     # 1b. Style visuel optionnel (stabilisation avant recadrage)
     enh_preset = enhancements.get_preset(ENHANCEMENT_PRESET)
+    gameplay_only = mode == "normal" and ENHANCEMENT_PRESET == "gaming"
     reaction = "facecam_height" in enh_preset
     reaction_split = reaction and mode == "gaming"
     source_height = get_video_height(source_video)
@@ -1842,6 +1863,15 @@ def render_clip_with_ffmpeg(
             f"{sharpen}{color_enhance}[game]",
             "[cam][game]vstack=inputs=2[base_v]",
         ]
+    elif gameplay_only:
+        filter_parts = [
+            "[0:v]split[wide][backdrop]",
+            f"[wide]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
+            f"setsar=1,{sharpen}{color_enhance}[game]",
+            "[backdrop]scale=180:320:force_original_aspect_ratio=increase:flags=bilinear,"
+            "crop=180:320,boxblur=12,scale=1080:1920,setsar=1,eq=brightness=-0.16:saturation=0.75[back]",
+            "[back][game]overlay=(W-w)/2:(H-h)/2[base_v]",
+        ]
     else:
         filter_parts = [
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -1939,6 +1969,7 @@ def render_clip_with_ffmpeg(
             "-map", "[vout]",
             *audio_maps,
             "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
             "-preset", profile["preset"],
             "-crf", str(profile["crf"]),
             "-c:a", "aac",

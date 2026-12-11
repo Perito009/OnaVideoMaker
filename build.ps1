@@ -52,6 +52,10 @@ if ($LASTEXITCODE -ne 0) { throw "FFmpeg cannot start: $ffmpeg" }
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller is unavailable in the selected Python environment."
 }
+& $Python -c "from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink"
+if ($LASTEXITCODE -ne 0) {
+    throw "Qt Multimedia is unavailable in the selected Python environment. Install the locked build dependencies."
+}
 
 New-Item -ItemType Directory -Force -Path $output, $workDir | Out-Null
 
@@ -72,6 +76,7 @@ foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -Error
     --distpath $output --workpath $workDir --specpath $workDir `
     --icon $icon --version-file $versionFile `
     --collect-all faster_whisper --collect-all ctranslate2 `
+    --hidden-import PySide6.QtMultimedia `
     --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module streamlit `
     --exclude-module matplotlib --exclude-module tkinter --exclude-module IPython `
     --add-binary "$ffmpeg;bin" `
@@ -82,6 +87,17 @@ foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -Error
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit code $LASTEXITCODE)." }
 if (-not (Test-Path -LiteralPath (Join-Path $appDir "OnaVideoMaker.exe"))) {
     throw "PyInstaller did not produce the application executable."
+}
+
+$multimediaFiles = @(
+    "_internal\PySide6\QtMultimedia.pyd",
+    "_internal\PySide6\Qt6Multimedia.dll",
+    "_internal\PySide6\plugins\multimedia\ffmpegmediaplugin.dll"
+)
+foreach ($relative in $multimediaFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $appDir $relative) -PathType Leaf)) {
+        throw "Required Qt Multimedia component is missing from the package: $relative"
+    }
 }
 
 $assetRoot = Join-Path $appDir "_internal\assets"

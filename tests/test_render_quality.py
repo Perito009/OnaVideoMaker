@@ -45,11 +45,38 @@ def test_normal_render_uses_single_full_height_video(tmp_path, monkeypatch):
          "zoom_events": [{"start": 0, "end": 0.8, "scale": 1.1, "target": "facecam"}]},
         [], output, mode="normal",
     )
+    with av.open(str(output)) as container:
+        assert container.streams.video[0].codec_context.format.name == "yuv420p"
     frame = _frame_at(output, 0.4)
     assert frame.shape[:2] == (1920, 1080)
     assert frame[200, 540, 2] > 180 and frame[1700, 540, 2] > 180
     data = output.read_bytes()
     assert 0 <= data.find(b"moov") < data.find(b"mdat")
+
+
+def test_normal_gameplay_render_keeps_both_edges_of_a_wide_source(tmp_path, monkeypatch):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    source = tmp_path / "source.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=black:s=640x360:r=10:d=1,"
+        "drawbox=x=0:y=110:w=80:h=140:color=red:t=fill,"
+        "drawbox=x=560:y=110:w=80:h=140:color=blue:t=fill",
+        "-c:v", "libx264", str(source),
+    ], check=True, capture_output=True)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "ENHANCEMENT_PRESET", "gaming")
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    out = tmp_path / "gameplay.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        source, {"clip_id": "gameplay", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}]}, [], out, mode="normal",
+    )
+    frame = _frame_at(out, 0.4)
+    assert frame.shape[:2] == (1920, 1080)
+    assert frame[950, 60, 0] > 170
+    assert frame[950, 1020, 2] > 170
 
 
 @pytest.mark.parametrize("preset", list(pipeline.enhancements.QUICK_UPGRADE_PRESETS))
@@ -306,6 +333,16 @@ def test_subtitles_group_rapid_speech_for_reading(tmp_path):
     assert len(events) == 1
     assert events[0][2] >= "0:00:00.60"
     assert "un" in events[0][9] and "six" in events[0][9]
+
+
+def test_subtitles_keep_a_short_sentence_together(tmp_path):
+    words = [{"word": word, "start": i * 0.25, "end": i * 0.25 + 0.2}
+             for i, word in enumerate(("I", "got", "two", "of", "them."))]
+    path = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles(words, 0, 2, path)
+    events = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Dialogue:")]
+    assert len(events) == 1
+    assert "two" in events[0] and "them." in events[0]
 
 
 def test_subtitles_keep_punctuation_with_the_preceding_words_and_respect_pauses(tmp_path):

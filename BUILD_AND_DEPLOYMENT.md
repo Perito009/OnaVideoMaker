@@ -39,7 +39,9 @@ sont déjà installées. Un environnement dédié évite d'embarquer des paquets
 rapport avec l'application.
 
 Le build produit le dossier `OnaVideoMaker`, `OnaVideoMaker-Windows.zip` et
-`OnaVideoMaker-Setup.exe`. Il n'inclut ni mèmes, bruitages, musiques, ni
+`OnaVideoMaker-Setup.exe`. Qt Multimedia et son plugin FFmpeg sont inclus dans
+les deux distributions ; aucune installation séparée n'est nécessaire. Le build
+vérifie leur présence avant de créer les archives. Il n'inclut ni mèmes, bruitages, musiques, ni
 descriptions personnelles provenant du dossier `assets`. Les utilisateurs
 ajoutent leurs propres médias après installation.
 

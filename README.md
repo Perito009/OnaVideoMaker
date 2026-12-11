@@ -6,6 +6,9 @@
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 Lien de telechargement windows : [Télécharger](https://github.com/Perito009/OnaVideoMaker/releases)
+
+L'installateur Windows inclut Qt Multimedia pour l'aperçu vidéo : aucune
+installation séparée de ce module n'est nécessaire.
 ---
 
 ## ✨ Fonctionnalités Principales

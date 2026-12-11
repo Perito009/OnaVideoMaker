@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -468,6 +469,25 @@ def test_serious_clip_drops_humorous_sfx_and_provides_context_to_llm():
     assert "zéro overlay" in messages[0]["content"]
 
 
+def test_gameplay_plan_keeps_a_continuous_passage_and_finishes_the_reaction():
+    client = _fake_llm({
+        "cuts_to_keep": [{"start": 2, "end": 4}, {"start": 9, "end": 11}],
+        "crossfades": [{"at_cut": 0, "duration": 0.3}],
+        "zoom_events": [{"start": 3, "end": 4, "target": "facecam"}],
+    })
+    plan = pipeline.run_agent_2(
+        {"start_time": 100, "end_time": 116},
+        [{"word": "Look", "start": 101.5, "end": 102.2},
+         {"word": "Wow!", "start": 110.8, "end": 111.4}],
+        {}, llm_client=client, continuous_gameplay=True,
+    )
+    (cut,) = plan["cuts_to_keep"]
+    assert (cut["start"], cut["end"]) == pytest.approx((1.4, 11.7))
+    assert not plan["crossfades"] and not plan["zoom_events"]
+    messages = client.chat.completions.create.call_args.kwargs["messages"]
+    assert json.loads(messages[1]["content"])["continuous_gameplay"] is True
+
+
 def test_funny_clip_keeps_matching_laughter_sfx():
     result = pipeline.run_agent_2(
         {"start_time": 0, "end_time": 10, "hook_title": "La blague du clip"},
@@ -790,15 +810,21 @@ def test_visual_editor_loads_source_and_seeks_across_cuts(qt_app, tmp_path):
     dialog.close()
 
 
-def test_missing_qt_multimedia_is_explained_without_breaking_editor(qt_app, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("frozen", "help_text"), [
+    (False, "pip install"),
+    (True, "programme d'installation officiel"),
+])
+def test_missing_qt_multimedia_is_explained_without_breaking_editor(
+        qt_app, tmp_path, monkeypatch, frozen, help_text):
     monkeypatch.setattr(desktop_app, "QMediaPlayer", None)
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     video = tmp_path / "source.mp4"
     video.touch()
     dialog = desktop_app.PlanPreviewDialog(
         "Clip", {"cuts_to_keep": [{"start": 0, "end": 1}], "overlays": []}, "", source_video=video)
     assert not dialog.play_button.isEnabled()
     assert "Qt Multimedia est absent" in dialog.preview_status.text()
-    assert "pip install" in dialog.preview_status.text()
+    assert help_text in dialog.preview_status.text()
     assert dialog.selected_plan()["cuts_to_keep"] == [{"start": 0, "end": 1}]
     dialog.close()
 
@@ -1221,6 +1247,23 @@ def test_transcription_cache_is_specific_to_each_video(tmp_path, monkeypatch):
     assert pipeline.transcribe_video(second, "tiny", "cpu") == [{"word": "b"}]
 
 
+def test_transcription_does_not_reuse_the_french_only_cache(tmp_path, monkeypatch):
+    video = tmp_path / "source.mp4"
+    video.touch()
+    stat = video.stat()
+    signature = f"{video.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
+    old_key = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:10]
+    (tmp_path / f"source_{old_key}_medium_words.json").write_text("[]", encoding="utf-8")
+    words = [{"word": "Hello!", "start": 0.1, "end": 0.5}]
+    transcribe = MagicMock(return_value=words)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "_load_whisper_cpu", MagicMock())
+    monkeypatch.setattr(pipeline, "_transcribe_words", transcribe)
+    assert pipeline.transcribe_video(video, "medium", "cpu") == words
+    assert pipeline.transcribe_video(video, "medium", "cpu") == words
+    transcribe.assert_called_once()
+
+
 def test_whisper_uses_batched_pipeline_with_fast_options(monkeypatch):
     calls = {}
 
@@ -1239,6 +1282,7 @@ def test_whisper_uses_batched_pipeline_with_fast_options(monkeypatch):
     assert calls["model"] is model
     assert calls["kwargs"]["batch_size"] == 8 and calls["kwargs"]["beam_size"] == 1
     assert calls["kwargs"]["without_timestamps"] is False
+    assert calls["kwargs"]["language"] is None
 
 
 def test_whisper_falls_back_to_standard_mode_with_vad(monkeypatch):
@@ -1253,6 +1297,7 @@ def test_whisper_falls_back_to_standard_mode_with_vad(monkeypatch):
     assert [w["word"] for w in words] == ["salut"]
     kwargs = model.transcribe.call_args.kwargs
     assert kwargs["vad_filter"] is True and kwargs["beam_size"] == 1
+    assert kwargs["language"] is None
 
 
 def test_minimum_three_clips_even_without_potential():
@@ -1487,24 +1532,27 @@ def test_cancel_editing_does_not_stop_lol_capture(window):
         window.worker = window.lol_worker = window.lol_thread = None
 
 
-def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch):
+@pytest.mark.parametrize("style", ["", "gaming"])
+def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch, style):
     monkeypatch.setattr(desktop_app, "create_client", lambda *args: object())
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "ENHANCEMENT_PRESET", "")
     monkeypatch.setattr(pipeline, "detect_facecam", lambda *args: pytest.fail("camera detection called"))
     monkeypatch.setattr(pipeline, "detect_chat_peaks", lambda path: [])
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
     monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
     clip = {"clip_id": "clip_01", "start_time": 0, "end_time": 1, "viral_score": 8}
     monkeypatch.setattr(pipeline, "run_agent_1", lambda *args, **kwargs: [clip])
-    monkeypatch.setattr(pipeline, "run_agent_2", lambda *args, **kwargs: {
+    plan_agent = MagicMock(return_value={
         "cuts_to_keep": [{"start": 0, "end": 1}]
     })
+    monkeypatch.setattr(pipeline, "run_agent_2", plan_agent)
     monkeypatch.setattr(pipeline, "get_available_assets", lambda: {})
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(kwargs))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "mode": "normal", "auto_cam": True, "provider": "Groq", "llm_key": "test-key",
+        "mode": "normal", "enhancement": style, "auto_cam": True, "provider": "Groq", "llm_key": "test-key",
         "giphy_key": "", "model": "test", "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     finished = []
@@ -1512,6 +1560,7 @@ def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch):
     worker.run()
     assert finished == [(True, "Terminé !")]
     assert rendered == [{"mode": "normal"}]
+    assert plan_agent.call_args.kwargs.get("continuous_gameplay", False) is (style == "gaming")
 
 
 def test_worker_uses_synchronized_game_events_and_keeps_fight(tmp_path, monkeypatch):

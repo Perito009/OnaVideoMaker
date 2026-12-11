@@ -1102,9 +1102,14 @@ class PlanPreviewDialog(QDialog):
             self.preview_timeout.start(10000)
         else:
             if QMediaPlayer is None:
+                multimedia_help = (
+                    "Réinstalle OnaVideoMaker avec le programme d'installation officiel."
+                    if getattr(sys, "frozen", False)
+                    else "Installe les dépendances du projet avec pip install -r requirements.txt."
+                )
                 self.preview_status.setText(
                     "Aperçu vidéo indisponible : le module Qt Multimedia est absent. "
-                    "Installe les dépendances du projet avec pip install -r requirements.txt."
+                    + multimedia_help
                 )
             else:
                 self.preview_status.setText("Aperçu vidéo indisponible : la source ou les segments sont introuvables.")
@@ -1469,6 +1474,7 @@ class Worker(QObject):
             pipeline.GIPHY_API_KEY = cfg["giphy_key"]
             pipeline.ENHANCEMENT_PRESET = cfg.get("enhancement", "")
             gaming = cfg.get("mode", "gaming") == "gaming"
+            continuous_gameplay = not gaming and pipeline.ENHANCEMENT_PRESET == "gaming"
             if gaming and cfg.get("auto_cam"):
                 self.log.emit("Détection automatique de la webcam…")
                 detected = pipeline.detect_facecam(self.video)
@@ -1604,6 +1610,7 @@ class Worker(QObject):
                     llm_client=llm_client, model_name=cfg["model"],
                     **({"disable_memes": True} if cfg.get("disable_memes", False) or manual_memes else {}),
                     **({"disable_sfx": True} if disable_sfx else {}),
+                    **({"continuous_gameplay": True} if continuous_gameplay else {}),
                 )
                 if selected_memes is not None:
                     for overlay in plan.get("overlays", []):

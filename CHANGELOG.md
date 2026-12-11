@@ -11,6 +11,9 @@ Toutes les modifications notables sont documentées dans ce fichier.
 - Les passages d'action sans parole ne sont plus supprimés par les jump cuts.
 - Les clips ne coupent plus une phrase en plein milieu au début ou à la fin.
 
+### Corrigé
+- Les clips MP4 sont exportés en H.264 4:2:0 pour être lisibles par les lecteurs Windows qui ne prennent pas en charge le H.264 4:4:4.
+
 ### À Venir
 - 🌍 Export directe vers TikTok/Instagram
 - 🎬 Support Twitch API pour VOD temps réel
