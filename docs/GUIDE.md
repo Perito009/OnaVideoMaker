@@ -61,9 +61,10 @@ Double-clique un clip dans la liste pour le lire, ou ouvre le dossier de sortie.
 - La transcription et les données du chat sont transmises au fournisseur LLM choisi.
 - Teste d'abord avec `small` sur une VOD courte.
 - Les clips sont en 1080×1920 : relis-les avant de publier.
-- Les sous-titres sont affichés en blanc avec surlignage jaune mot-à-mot,
-  contour noir et marge inférieure pour les interfaces mobiles. Leur précision
-  dépend de la transcription Whisper.
+- Les sous-titres sont affichés en blanc, avec contour noir et marge inférieure
+  pour les interfaces mobiles. Le jaune suit le mot prononcé selon les
+  horodatages Whisper. En cas de débit rapide, les mots sont regroupés pour
+  laisser plus de temps de lecture.
 - Une source de faible résolution reste floue après agrandissement. Vérifie le
   cadrage webcam dans l'aperçu, notamment si la disposition change pendant la VOD.
 - Les fichiers intermédiaires privilégient la qualité pour limiter les pertes

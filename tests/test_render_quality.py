@@ -88,6 +88,67 @@ def test_visual_style_is_off_by_default_and_filters_are_empty():
     assert pipeline.enhancements.subtitle_animation_tags("") == ""
 
 
+def test_social_subtitles_stay_above_mobile_controls_and_highlight_only_spoken_word(tmp_path):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    ass = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles(
+        [{"word": "Gauche", "start": 0.0, "end": 0.2}, {"word": "Droite", "start": 0.4, "end": 0.6}],
+        0, 1, ass, animation="slide_bottom",
+    )
+    video = tmp_path / "subs.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "color=gray:s=1080x1920:r=30:d=0.8",
+        "-vf", "subtitles=subs.ass", "-c:v", "libx264", "-preset", "ultrafast", str(video),
+    ], cwd=tmp_path, capture_output=True, check=True)
+
+    for time, active_side in [(0.03, "left"), (0.3, None), (0.47, "right")]:
+        frame = _frame_at(video, time)
+        red, green, blue = frame.transpose(2, 0, 1)
+        white = (red > 210) & (green > 210) & (blue > 210)
+        yellow = (red > 200) & (green > 150) & (blue < 130)
+        rows, _ = np.where(white | yellow)
+        assert rows.size > 500
+        assert rows.max() < 1600
+        assert (yellow[:, :510].sum() > 200) == (active_side == "left")
+        assert (yellow[:, 570:].sum() > 200) == (active_side == "right")
+
+
+def test_gaming_rgb_accent_only_appears_at_spaced_zoom_starts(tmp_path):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    effect = pipeline.enhancements.build_effects_filter(
+        ["glitch"], duration=3.2, accent_times=[2.9, 1.2, 0.8],
+    )
+    output = tmp_path / "accents.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        "color=gray:s=96x96:r=100:d=3.2,drawbox=x=38:y=10:w=20:h=76:color=white:t=fill",
+        "-vf", effect, "-c:v", "libx264", "-preset", "ultrafast", str(output),
+    ], capture_output=True, check=True)
+    for time, active in [(0.01, False), (0.83, True), (1.23, False), (2.53, False), (2.93, True)]:
+        pixels = _frame_at(output, time)[20:76].astype(int)
+        assert ((np.ptp(pixels, axis=2) > 30).sum() > 100) == active
+
+
+def test_dynamic_zoom_keeps_moving_after_old_cap_without_excessive_crop(tmp_path):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    effect = pipeline.enhancements.build_effects_filter(["cinematic_zoom"], 640, 360, duration=15)
+    output = tmp_path / "zoom.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        "color=black:s=640x360:r=30:d=15,drawbox=x=120:y=90:w=400:h=180:color=white:t=fill",
+        "-vf", effect, "-c:v", "libx264", "-preset", "ultrafast", str(output),
+    ], capture_output=True, check=True)
+    widths = [(_frame_at(output, t)[180, :, 0] > 200).sum() for t in (0, 6, 10, 14)]
+    assert widths[0] < widths[1] < widths[2] < widths[3]
+    assert widths[-1] / widths[0] == pytest.approx(1.06, abs=0.01)
+
+
 @pytest.mark.parametrize("filename", ["../outside.mp4", r"..\outside.mp4", "folder/file.mp4"])
 def test_asset_path_rejects_names_outside_the_library(tmp_path, filename):
     with pytest.raises(ValueError, match="dossier autorisé"):
@@ -190,12 +251,14 @@ def test_subtitles_map_only_words_in_kept_segments(tmp_path):
     cuts = [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
     assert pipeline._map_interval_to_cuts(0.5, 3.5, cuts) == [(0.5, 1.0), (1.0, 1.5)]
     assert pipeline._map_interval_to_cuts(1.5, 2.5, cuts) == []
+    assert pipeline._map_interval_to_cuts(3, 3, cuts, include_points=True) == [(1, 1)]
+    assert pipeline._map_interval_to_cuts(1, 1, cuts, include_points=True) == []
     path = tmp_path / "subs.ass"
     pipeline.build_ass_subtitles([{"word": "fin", "start": 1.9, "end": 2.0}], 0, 2, path)
     assert "0:00:02.00" in path.read_text(encoding="utf-8")
 
 
-def test_subtitles_do_not_overlap_when_speech_is_fast(tmp_path):
+def test_subtitles_group_rapid_speech_for_reading(tmp_path):
     words = [
         {"word": word, "start": start, "end": end}
         for word, start, end in [
@@ -207,9 +270,24 @@ def test_subtitles_do_not_overlap_when_speech_is_fast(tmp_path):
     pipeline.build_ass_subtitles(words, 0, 1, path)
     text = path.read_text(encoding="utf-8")
     events = [line.split(",", 9) for line in text.splitlines() if line.startswith("Dialogue:")]
+    assert len(events) == 1
+    assert events[0][2] >= "0:00:00.60"
+    assert "un" in events[0][9] and "six" in events[0][9]
+
+
+def test_subtitles_keep_punctuation_with_the_preceding_words_and_respect_pauses(tmp_path):
+    words = [{"word": word, "start": start, "end": end} for word, start, end in [
+        ("Je", 0, 0.10), ("pars", 0.10, 0.34), ("!", 0.34, 0.34),
+        ("Je", 1.2, 1.35), ("reviens", 1.35, 1.47),
+    ]]
+    path = tmp_path / "subs.ass"
+    pipeline.build_ass_subtitles(words, 0, 1.6, path)
+    events = [line.split(",", 9) for line in path.read_text(encoding="utf-8").splitlines()
+              if line.startswith("Dialogue:")]
     assert len(events) == 2
-    assert events[0][2] <= events[1][1]
-    assert all(event[3] == "Default" for event in events)
+    assert "pars !" in events[0][9]
+    assert events[0][2] < events[1][1]
+    assert events[1][2] == "0:00:01.60"
 
 
 def test_subtitles_keep_simultaneous_words_visible(tmp_path):
@@ -222,7 +300,6 @@ def test_subtitles_keep_simultaneous_words_visible(tmp_path):
     assert len(events) == 1
     for word in ("un", "deux", "trois", "quatre"):
         assert word in events[0]
-    assert r"{\k" in events[0]
 
 
 def test_ass_time_rolls_over_at_minute_and_hour():

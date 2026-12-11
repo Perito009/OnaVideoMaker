@@ -8,7 +8,7 @@ import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 from urllib.parse import urlsplit
 import av
 import requests
@@ -202,14 +202,15 @@ def validate_cut_times(cuts: list[dict] | None, clip_duration: float) -> float:
     return total
 
 
-def _map_interval_to_cuts(start: float, end: float, cuts: list[dict]) -> list[tuple[float, float]]:
-    """Map an interval in the original clip onto the concatenated timeline."""
+def _map_interval_to_cuts(start: float, end: float, cuts: list[dict], *,
+                          include_points: bool = False) -> list[tuple[float, float]]:
+    """Map an interval onto the concatenated timeline, optionally retaining zero-duration tokens."""
     mapped = []
     offset = 0.0
     for cut in cuts:
         cut_start, cut_end = float(cut["start"]), float(cut["end"])
         overlap_start, overlap_end = max(start, cut_start), min(end, cut_end)
-        if overlap_start < overlap_end:
+        if overlap_start < overlap_end or (include_points and start == end and cut_start <= start < cut_end):
             mapped.append((offset + overlap_start - cut_start, offset + overlap_end - cut_start))
         offset += cut_end - cut_start
     return mapped
@@ -1396,23 +1397,51 @@ def format_ass_time(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{seconds:02d}.{fraction:02d}"
 
 
-def _join_subtitle_words(words: list[str]) -> str:
-    """Assemble les mots en recollant les élisions : « l » + « 'histoire » → « l'histoire »."""
-    text = ""
-    for word in words:
-        word = word.strip()
-        if not word:
+class _SubtitleWord(NamedTuple):
+    text: str
+    start: int
+    end: int
+
+
+def _subtitle_words(words_data: list[dict], clip_start: float, clip_end: float) -> list[_SubtitleWord]:
+    words: list[_SubtitleWord] = []
+    for item in sorted(words_data, key=lambda word: word["start"]):
+        if item["start"] >= clip_end or (item["start"] < clip_start and item["end"] <= clip_start):
             continue
-        if text and not word.startswith(("'", "’")):
-            text += " "
-        text += word
-    return text
+        text = re.sub(r"[\\{}]", "", " ".join(item["word"].split()))
+        if not text:
+            continue
+        start = round((max(clip_start, item["start"]) - clip_start) * 100)
+        end = round((min(clip_end, item["end"]) - clip_start) * 100)
+        if all(char in ".,!?;:%…)]" for char in text):
+            if words and start - words[-1].end <= 45:
+                previous = words[-1]
+                space = "\u00a0" if text[0] in "!?;:%" else ""
+                words[-1] = previous._replace(text=previous.text + space + text)
+        elif words and text.startswith(("'", "’")) and start - words[-1].end <= 45:
+            previous = words[-1]
+            words[-1] = previous._replace(text=previous.text + text, end=max(previous.end, end))
+        else:
+            words.append(_SubtitleWord(text, start, end))
+    return words
+
+
+def _highlight_subtitle_word(word: _SubtitleWord, group_start: int, group_end: int, next_start: int) -> str:
+    start = (word.start - group_start) * 10
+    end = (min(word.end, next_start, group_end) - group_start) * 10
+    if end <= start:
+        return word.text
+    # ASS \k colors upcoming words, so set the color only within this word's measured interval.
+    yellow = r"\1c&H4DD8FF&"
+    on = yellow if start == 0 else rf"\t({start - 1},{start},{yellow})"
+    off = rf"\t({end - 1},{end},\1c&HFFFFFF&)" if end < (group_end - group_start) * 10 else ""
+    return f"{{{on}{off}}}{word.text}{{\\1c&HFFFFFF&}}"
 
 
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path,
                         animation: str = "") -> None:
     """Génère des sous-titres lisibles sur une toile verticale 1080x1920."""
-    header = """[Script Info]
+    header = f"""[Script Info]
 Title: OnaVideoMaker Clip
 ScriptType: v4.00+
 PlayResX: 1080
@@ -1421,68 +1450,45 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,68,&H00FFFFFF,&H004DD8FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,300,1
+Style: Default,Arial,68,&H00FFFFFF,&H004DD8FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,{enhancements.SUBTITLE_BOTTOM_MARGIN},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    relevant = [
-        {
-            "word": w["word"],
-            "start": max(0.0, w["start"] - clip_start),
-            "end": min(clip_end - clip_start, w["end"] - clip_start),
-        }
-        for w in words_data
-        if w["end"] > clip_start and w["start"] < clip_end
-    ]
-
+    words = _subtitle_words(words_data, clip_start, clip_end)
+    clip_end_cs = round((clip_end - clip_start) * 100)
+    min_read_cs = 60
     events = []
-    anim_tags = enhancements.subtitle_animation_tags(animation)
     i = 0
-    while i < len(relevant):
-        group_size = min(3, len(relevant) - i)
-        total_len = sum(len(relevant[i + j]["word"]) for j in range(group_size))
-        if total_len > 50 and group_size > 2:
-            group_size = 2
-        for j in range(1, group_size):
-            if relevant[i + j]["start"] - relevant[i + j - 1]["end"] > 0.5:
-                group_size = j
+    while i < len(words):
+        start = words[i].start
+        spoken_end = words[i].end
+        length = len(words[i].text)
+        j = i + 1
+        while j < len(words):
+            word = words[j]
+            new_length = length + len(word.text) + 1
+            if word.start != words[j - 1].start and (
+                word.start - spoken_end > 45 or word.start - start > 220 or new_length > 36 or j - i >= 6
+                or (word.start - start >= min_read_cs
+                    and (j - i >= 3 or words[j - 1].text.endswith((".", "!", "?", "…"))))
+            ):
                 break
-        while i + group_size < len(relevant):
-            next_word = relevant[i + group_size]
-            if (next_word["word"].lstrip().startswith(("'", "’"))
-                    or format_ass_time(next_word["start"]) == format_ass_time(relevant[i]["start"])):
-                group_size += 1
-            else:
-                break
+            length = new_length
+            spoken_end = max(spoken_end, word.end)
+            j += 1
 
-        group = relevant[i : i + group_size]
-        s_t = format_ass_time(group[0]["start"])
-        end = min(clip_end - clip_start, max(group[-1]["end"], group[0]["start"] + 0.4))
-        if i + group_size < len(relevant):
-            end = min(end, relevant[i + group_size]["start"])
-        e_t = format_ass_time(end)
-        karaoke_parts = []
-        merged_group = []
-        for g in group:
-            word = str(g["word"]).strip()
-            if not word:
-                continue
-            word = word.replace("\\", "").replace("{", "").replace("}", "")
-            if word.startswith(("'", "’")) and merged_group:
-                merged_group[-1]["word"] += word
-                merged_group[-1]["end"] = g["end"]
-            else:
-                merged_group.append({"word": word, "start": g["start"], "end": g["end"]})
-        for index, g in enumerate(merged_group):
-            duration_cs = max(1, int(round((g["end"] - g["start"]) * 100)))
-            if index:
-                karaoke_parts.append(" ")
-            karaoke_parts.append("{\\k" + str(duration_cs) + "}" + g["word"])
-        text = "".join(karaoke_parts)
-
-        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{anim_tags}{text}")
-        i += group_size
+        next_start = words[j].start if j < len(words) else clip_end_cs
+        end = min(next_start, clip_end_cs, max(spoken_end, start + min_read_cs))
+        if end > start:
+            text = " ".join(
+                _highlight_subtitle_word(words[k], start, end, words[k + 1].start if k + 1 < j else end)
+                for k in range(i, j)
+            )
+            anim_tags = enhancements.subtitle_animation_tags(animation) if end - start >= 45 else ""
+            events.append(f"Dialogue: 0,{format_ass_time(start / 100)},{format_ass_time(end / 100)},"
+                          f"Default,,0,0,0,,{anim_tags}{text}")
+        i = j
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
@@ -1678,11 +1684,12 @@ def render_clip_with_ffmpeg(
 
     # 1b. Style visuel optionnel (stabilisation avant recadrage)
     enh_preset = enhancements.get_preset(ENHANCEMENT_PRESET)
+    source_height = get_video_height(source_video)
     if enh_preset:
         print(f"[Style] Preset « {ENHANCEMENT_PRESET} » : {enhancements.get_enhancement_summary(enh_preset)}")
     if enh_preset.get("stabilization"):
         stabilized = clip_work_dir / "merged_stab.mp4"
-        if enhancements.stabilize_video(run_ffmpeg, merged_raw, stabilized, clip_work_dir):
+        if enhancements.stabilize_video(run_ffmpeg, merged_raw, stabilized, clip_work_dir, frame_height=source_height):
             stabilized.replace(merged_raw)
 
     # 2. Générer le fichier de sous-titres .ass
@@ -1691,7 +1698,7 @@ def render_clip_with_ffmpeg(
     mapped_words = []
     for word in words_data:
         for start, end in _map_interval_to_cuts(
-            float(word["start"]) - base_start, float(word["end"]) - base_start, cuts
+            float(word["start"]) - base_start, float(word["end"]) - base_start, cuts, include_points=True
         ):
             mapped_words.append({"word": word["word"], "start": start, "end": end})
     mapped_words.sort(key=lambda word: word["start"])
@@ -1780,6 +1787,7 @@ def render_clip_with_ffmpeg(
 
     cam_zoom_expr = "1.0"
     game_zoom_expr = "1.0"
+    accent_times = []
     for z in plan.get("zoom_events", []):
         z_start = float(z.get("start", 0.0))
         z_end = float(z.get("end", 0.0))
@@ -1791,6 +1799,8 @@ def render_clip_with_ffmpeg(
         scale = min(1.35, max(1.0, float(z.get("scale", 1.12))))
         target = z.get("target", "facecam")
         for mapped_start, mapped_end in _map_interval_to_cuts(z_start, z_end, cuts):
+            if scale > 1.0:
+                accent_times.append(mapped_start)
             if target == "gameplay" or mode == "normal":
                 game_zoom_expr = f"if(between(t,{mapped_start:.3f},{mapped_end:.3f}),{scale:.2f},{game_zoom_expr})"
             else:
@@ -1812,7 +1822,7 @@ def render_clip_with_ffmpeg(
         facecam_crop_spec = FACECAM_CROP
     
     # Source basse définition (< 720p) : agrandissement Lanczos + léger renforcement des contours
-    sharpen = "unsharp=5:5:0.6:5:5:0.0," if get_video_height(source_video) < 720 else ""
+    sharpen = "unsharp=5:5:0.6:5:5:0.0," if source_height < 720 else ""
 
     if mode == "gaming":
         filter_parts = [
@@ -1831,7 +1841,7 @@ def render_clip_with_ffmpeg(
         ]
 
     current_v = "base_v"
-    style_filter = enhancements.build_video_filter(enh_preset)
+    style_filter = enhancements.build_video_filter(enh_preset, duration=expected_duration, accent_times=accent_times)
     if style_filter:
         filter_parts.append(f"[base_v]{style_filter}[base_styled]")
         current_v = "base_styled"

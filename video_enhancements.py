@@ -7,8 +7,11 @@ import json
 from pathlib import Path
 from typing import Callable, Optional
 
+SUBTITLE_BOTTOM_MARGIN = 365
+_SUBTITLE_BASELINE = 1920 - SUBTITLE_BOTTOM_MARGIN
+
 COLOR_GRADING_PRESETS = {
-    "cinematic": {"curves": "0/0 0.5/0.48 1/1", "saturation": 1.1, "contrast": 1.15, "brightness": -0.05,
+    "cinematic": {"curves": "0/0.025 0.5/0.51 1/0.985", "saturation": 1.06, "contrast": 1.04, "brightness": 0.0,
                   "desc": "Cinéma professionnel"},
     "vibrant": {"curves": "0/0 0.5/0.52 1/1", "saturation": 1.3, "contrast": 1.1, "brightness": 0.0,
                 "desc": "Couleurs vives (TikTok/Instagram)"},
@@ -22,21 +25,22 @@ COLOR_GRADING_PRESETS = {
 
 # Les filtres d'effet s'appliquent au cadre vertical final ; {W}x{H} est la taille de la toile.
 SPECIAL_EFFECTS = {
-    "glitch": {"desc": "Glitch RVB bref et régulier",
-               "filter": "rgbashift=rh=8:bh=-8:enable='lt(mod(t,2.5),0.08)'"},
+    "glitch": {"desc": "Accent RVB bref sur les débuts de zoom",
+               "filter": "rgbashift=rh=4:bh=-4:enable='{accents}'"},
     "cinematic_zoom": {"desc": "Zoom cinématique lent",
-                       "filter": "fps=30,zoompan=z='min(1+0.0005*on,1.08)':x='iw/2-(iw/zoom/2)':"
+                       "filter": "fps=30,zoompan=z='1+0.03*(1-cos(PI*min(on/{zoom_frames},1)))':x='iw/2-(iw/zoom/2)':"
                                  "y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps=30"},
-    "motion_blur": {"desc": "Flou de mouvement léger", "filter": "tmix=frames=2"},
-    "light_leak": {"desc": "Éclat lumineux chaud périodique",
-                   "filter": "drawbox=x=0:y=0:w=iw:h=ih:color=0xFF9040@0.12:t=fill:enable='lt(mod(t,5),0.9)'"},
+    "motion_blur": {"desc": "Flou de mouvement léger", "filter": "tmix=frames=2:weights='1 4'"},
+    "light_leak": {"desc": "Lueur chaude discrète à l'ouverture",
+                   "filter": "drawbox=x=0:y=0:w=iw:h=ih:color=0xFF9040@0.04:t=fill:enable='lt(t,0.35)'"},
 }
 
 ANIMATED_SUBTITLE_STYLES = {
-    "fade_in": {"desc": "Fondu", "tags": r"\fad(150,100)"},
-    "pop": {"desc": "Pop dynamique", "tags": r"\fscx80\fscy80\t(0,150,\fscx100\fscy100)"},
-    "slide_bottom": {"desc": "Glissé par le bas", "tags": r"\move(540,1960,540,1620,0,200)"},
-    "wave": {"desc": "Rebond", "tags": r"\fscx100\fscy100\t(0,120,\fscx115\fscy115)\t(120,260,\fscx100\fscy100)"},
+    "fade_in": {"desc": "Fondu", "tags": r"\fad(55,35)"},
+    "pop": {"desc": "Pop dynamique", "tags": r"\fscx93\fscy93\t(0,95,\fscx100\fscy100)"},
+    "slide_bottom": {"desc": "Glissé court dans le cadre",
+                     "tags": rf"\move(540,{_SUBTITLE_BASELINE + 34},540,{_SUBTITLE_BASELINE},0,100)"},
+    "wave": {"desc": "Rebond", "tags": r"\t(0,80,\fscx106\fscy106)\t(80,180,\fscx100\fscy100)"},
 }
 
 QUICK_UPGRADE_PRESETS = {
@@ -65,16 +69,26 @@ def build_color_grading_filter(preset: Optional[str] = None, custom_config: Opti
     return ",".join(parts)
 
 
-def build_effects_filter(effects: list, width: int = 1080, height: int = 1920) -> str:
-    filters = [SPECIAL_EFFECTS[name]["filter"].format(W=width, H=height)
-               for name in effects or [] if name in SPECIAL_EFFECTS]
+def build_effects_filter(effects: list[str] | None, width: int = 1080, height: int = 1920, *,
+                         duration: float = 0.0, accent_times: list[float] | None = None) -> str:
+    accents = []
+    last_accent = float("-inf")
+    for start in sorted(accent_times or []):
+        if start - last_accent >= 2.0 and 0 <= start < duration:
+            accents.append(f"between(t,{start:.3f},{min(duration, start + 0.075):.3f})")
+            last_accent = start
+    filters = [SPECIAL_EFFECTS[name]["filter"].format(
+        W=width, H=height, zoom_frames=max(1.0, duration * 30 - 1), accents="+".join(accents),
+    ) for name in effects or [] if name in SPECIAL_EFFECTS and (name != "glitch" or accents)]
     return ",".join(filters)
 
 
-def build_video_filter(preset: dict, width: int = 1080, height: int = 1920) -> str:
+def build_video_filter(preset: dict, width: int = 1080, height: int = 1920, *,
+                       duration: float = 0.0, accent_times: list[float] | None = None) -> str:
     """Chaîne de filtres (étalonnage puis effets) à appliquer au cadre vertical ; vide sans preset."""
     parts = [build_color_grading_filter(preset.get("color_grading")),
-             build_effects_filter(preset.get("special_effects"), width, height)]
+             build_effects_filter(preset.get("special_effects"), width, height,
+                                  duration=duration, accent_times=accent_times)]
     return ",".join(p for p in parts if p)
 
 
@@ -82,21 +96,26 @@ def get_preset(name: str) -> dict:
     return QUICK_UPGRADE_PRESETS.get(name or "", {})
 
 
-def stabilize_video(run: Callable[[list], None], source: Path, output: Path, work_dir: Path,
-                    smoothing: int = 10) -> bool:
+def stabilize_video(run: Callable[[list[str]], None], source: Path, output: Path, work_dir: Path,
+                    smoothing: int = 10, *, frame_height: int = 1080) -> bool:
     """Stabilisation en deux passes. Retourne False (source inchangée) si vidstab est indisponible ou échoue."""
     transforms = (work_dir / "stab.trf").as_posix().replace(":", "\\:")
+    max_shift = max(1, round(frame_height * 0.012))
     try:
         run(["ffmpeg", "-y", "-i", str(source), "-vf", f"vidstabdetect=shakiness=5:result='{transforms}'",
              "-f", "null", "-"])
         run(["ffmpeg", "-y", "-i", str(source), "-vf",
-             f"vidstabtransform=input='{transforms}':smoothing={smoothing}:optzoom=1,unsharp=5:5:0.4",
+             f"vidstabtransform=input='{transforms}':smoothing={smoothing}:optzoom=0:zoom=4:"
+             f"maxshift={max_shift}:maxangle=0.005:interpol=bicubic",
              "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-c:a", "copy", str(output)])
-    except Exception as exc:
+    except RuntimeError as exc:
         print(f"[Stabilisation] Ignorée : {exc}")
         output.unlink(missing_ok=True)
         return False
-    return output.is_file() and output.stat().st_size > 0
+    if not output.is_file() or output.stat().st_size == 0:
+        print("[Stabilisation] Ignorée : aucun fichier vidéo produit.")
+        return False
+    return True
 
 
 def subtitle_animation_tags(style: str) -> str:
