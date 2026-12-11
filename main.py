@@ -1458,11 +1458,44 @@ def _highlight_subtitle_word(word: _SubtitleWord, group_start: int, group_end: i
     return f"{{{on}{off}}}{word.text}{{\\1c&HFFFFFF&}}"
 
 
+def _subtitle_style(reaction: bool, near_split: bool) -> tuple[str, int, int, int]:
+    font, size, outline = ("Arial Black", 98, 9) if reaction else ("Arial", 68, 4)
+    margin = 810 if near_split else enhancements.SUBTITLE_BOTTOM_MARGIN
+    return font, size, outline, margin
+
+
+def subtitle_band(*, reaction: bool = False, near_split: bool = False) -> tuple[int, int]:
+    """Zone verticale (haut, bas) que peuvent occuper deux lignes de sous-titres animés sur la toile 1080x1920."""
+    _, size, outline, margin = _subtitle_style(reaction, near_split)
+    baseline = 1920 - margin
+    # Deux lignes, interligne ~1.2 et marge pour l'effet « pop » qui agrandit brièvement le texte
+    return baseline - round(2 * size * 1.2 * 1.15) - outline, baseline + outline + 2
+
+
+def _map_words_to_cuts(words_data: list[dict], base_start: float, cuts: list[dict]) -> list[dict]:
+    """Place les mots sur la timeline montée ; une élision coupée par le début d'un segment
+    (« c » hors du clip, « 'est » dedans) récupère le mot qui la précède."""
+    mapped = []
+    previous, previous_kept = None, False
+    for word in words_data:
+        intervals = _map_interval_to_cuts(
+            float(word["start"]) - base_start, float(word["end"]) - base_start, cuts, include_points=True
+        )
+        text = word["word"]
+        if (intervals and previous is not None and not previous_kept
+                and text.strip().startswith(("'", "’"))
+                and float(word["start"]) - float(previous["end"]) <= 0.45):
+            text = previous["word"].strip() + text.strip()
+        mapped.extend({"word": text, "start": start, "end": end} for start, end in intervals)
+        previous, previous_kept = word, bool(intervals)
+    mapped.sort(key=lambda item: item["start"])
+    return mapped
+
+
 def build_ass_subtitles(words_data: list[dict], clip_start: float, clip_end: float, ass_path: Path,
                         animation: str = "", *, reaction: bool = False, near_split: bool = False) -> None:
     """Génère des sous-titres lisibles sur une toile verticale 1080x1920."""
-    font, size, outline = ("Arial Black", 98, 9) if reaction else ("Arial", 68, 4)
-    margin = 810 if near_split else enhancements.SUBTITLE_BOTTOM_MARGIN
+    font, size, outline, margin = _subtitle_style(reaction, near_split)
     header = f"""[Script Info]
 Title: OnaVideoMaker Clip
 ScriptType: v4.00+
@@ -1518,8 +1551,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def get_overlay_coords(position: str, meme_w: int = 640, meme_h: int = 480) -> tuple[str, str]:
-    """Retourne les expressions FFmpeg (x, y) sur une toile 1080x1920 avec safe margins."""
+def get_overlay_coords(position: str, meme_w: int = 640, meme_h: int = 480,
+                       avoid_band: tuple[int, int] | None = None) -> tuple[str, str]:
+    """Retourne les expressions FFmpeg (x, y) sur une toile 1080x1920 avec safe margins.
+
+    avoid_band (haut, bas) : zone des sous-titres que le mème ne doit pas recouvrir ; le mème est
+    alors placé juste au-dessus, ou en dessous s'il n'y a pas la place au-dessus.
+    """
     safe_margin_x = 60  # Margin pour notifications OS
     safe_margin_y = 100  # Margin pour icônes/barres
 
@@ -1539,13 +1577,20 @@ def get_overlay_coords(position: str, meme_w: int = 640, meme_h: int = 480) -> t
         # Centre complet (moins recommandé, peut couvrir le texte)
         "center": ("(W-w)/2", "(H-h)/2"),
     }
-    return positions.get(position, positions["bottom_right"])
+    x, y = positions.get(position, positions["bottom_right"])
+    if avoid_band is None:
+        return x, y
+    top, bottom = avoid_band
+    gap = 24
+    y = (f"if(gt({y}+h,{top})*lt({y},{bottom}),"
+         f"if(gte({top - gap}-h,{safe_margin_y}),{top - gap}-h,min({bottom + gap},H-h)),{y})")
+    return x, y
 
 
-def get_overlay_xy(overlay: dict) -> tuple[str, str]:
+def get_overlay_xy(overlay: dict, avoid_band: tuple[int, int] | None = None) -> tuple[str, str]:
     coordinates = overlay.get("position_xy")
     if coordinates is None:
-        return get_overlay_coords(overlay.get("position", "bottom_right"))
+        return get_overlay_coords(overlay.get("position", "bottom_right"), avoid_band=avoid_band)
     if not isinstance(coordinates, dict):
         raise ValueError("Position du mème invalide.")
     x, y = coordinates.get("x"), coordinates.get("y")
@@ -1643,10 +1688,16 @@ def render_clip_with_ffmpeg(
     detected_camera: dict | None = None,
     *,
     mode: str = "gaming",
+    gameplay_layout: bool = False,
 ) -> None:
-    """Découpe les segments, télécharge les mèmes web si besoin, applique zooms/effets et exporte en 9:16."""
+    """Découpe les segments, télécharge les mèmes web si besoin, applique zooms/effets et exporte en 9:16.
+
+    gameplay_layout : jeu entier centré sur fond flou, sans zone webcam (source sans caméra).
+    """
     if mode not in ("gaming", "normal"):
         raise ValueError(f"Mode de montage inconnu : {mode}")
+    if gameplay_layout:
+        mode = "normal"
     clip_id = clip_info["clip_id"]
     validate_clip_times(clip_info, get_video_duration(source_video))
     base_start = float(clip_info["start_time"])
@@ -1664,7 +1715,8 @@ def render_clip_with_ffmpeg(
             print(f"[Camera Detection] Caméra trouvée: position ({detected_camera['cam_x']}, {detected_camera['cam_y']}), "
                   f"taille {detected_camera['cam_w']}x{detected_camera['cam_h']}")
         else:
-            print("[Camera Detection] Pas de caméra détectée, utilisation du cadrage par défaut")
+            print("[Camera Detection] Pas de caméra détectée : mise en page gameplay plein cadre")
+            mode, gameplay_layout = "normal", True
 
     # 1. Découper chaque segment de jump-cut et le concaténer
     part_files = []
@@ -1709,7 +1761,7 @@ def render_clip_with_ffmpeg(
 
     # 1b. Style visuel optionnel (stabilisation avant recadrage)
     enh_preset = enhancements.get_preset(ENHANCEMENT_PRESET)
-    gameplay_only = mode == "normal" and ENHANCEMENT_PRESET == "gaming"
+    gameplay_only = gameplay_layout or (mode == "normal" and ENHANCEMENT_PRESET == "gaming")
     reaction = "facecam_height" in enh_preset
     reaction_split = reaction and mode == "gaming"
     source_height = get_video_height(source_video)
@@ -1723,13 +1775,7 @@ def render_clip_with_ffmpeg(
     # 2. Générer le fichier de sous-titres .ass
     ass_path = clip_work_dir / "subs.ass"
     cuts = plan["cuts_to_keep"]
-    mapped_words = []
-    for word in words_data:
-        for start, end in _map_interval_to_cuts(
-            float(word["start"]) - base_start, float(word["end"]) - base_start, cuts, include_points=True
-        ):
-            mapped_words.append({"word": word["word"], "start": start, "end": end})
-    mapped_words.sort(key=lambda word: word["start"])
+    mapped_words = _map_words_to_cuts(words_data, base_start, cuts)
     build_ass_subtitles(mapped_words, 0.0, expected_duration, ass_path,
                         animation=enh_preset.get("animated_subs", ""), reaction=reaction, near_split=reaction_split)
     ass_escaped = ass_path.as_posix().replace(":", "\\:")
@@ -1857,10 +1903,10 @@ def render_clip_with_ffmpeg(
         filter_parts = [
             f"[0:v]crop={_clamped_crop(facecam_crop_spec)},"
             f"scale=1080:{cam_height}:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:{cam_height}{cam_zoom},"
-            f"{sharpen}{color_enhance}[cam]",
+            f"{sharpen}{color_enhance},setsar=1[cam]",
             f"[0:v]crop={_clamped_crop(GAMEPLAY_CROP)},"
             f"scale=1080:{game_height}:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:{game_height}{game_zoom},"
-            f"{sharpen}{color_enhance}[game]",
+            f"{sharpen}{color_enhance},setsar=1[game]",
             "[cam][game]vstack=inputs=2[base_v]",
         ]
     elif gameplay_only:
@@ -1875,7 +1921,7 @@ def render_clip_with_ffmpeg(
     else:
         filter_parts = [
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop=1080:1920{game_zoom},{sharpen}{color_enhance}[base_v]"
+            f"crop=1080:1920{game_zoom},{sharpen}{color_enhance},setsar=1[base_v]"
         ]
 
     current_v = "base_v"
@@ -1884,9 +1930,10 @@ def render_clip_with_ffmpeg(
         filter_parts.append(f"[base_v]{style_filter}[base_styled]")
         current_v = "base_styled"
     meme_w, meme_h = 720, 540
+    sub_band = subtitle_band(reaction=reaction, near_split=reaction_split)
     for idx, ov in enumerate(valid_overlays):
         if ov["meme_idx"] is not None:
-            x_expr, y_expr = get_overlay_xy(ov)
+            x_expr, y_expr = get_overlay_xy(ov, avoid_band=sub_band)
             start_t = ov["time"]
             end_t = start_t + ov["duration"]
             duration = ov["duration"]
@@ -1900,7 +1947,7 @@ def render_clip_with_ffmpeg(
                 f"fade=t=in:st=0:d={fade_duration:.3f}:alpha=1,"
                 f"fade=t=out:st={duration-fade_duration:.3f}:d={fade_duration:.3f}:alpha=1,"
                 f"setpts=PTS+{start_t:.3f}/TB[{m_scaled}];"
-                f"[{current_v}][{m_scaled}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_t:.3f},{end_t:.3f})':shortest=1[{next_v}]"
+                f"[{current_v}][{m_scaled}]overlay=x='{x_expr}':y='{y_expr}':enable='between(t,{start_t:.3f},{end_t:.3f})':shortest=1[{next_v}]"
             )
             current_v = next_v
 

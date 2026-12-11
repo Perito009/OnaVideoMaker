@@ -1475,6 +1475,7 @@ class Worker(QObject):
             pipeline.ENHANCEMENT_PRESET = cfg.get("enhancement", "")
             gaming = cfg.get("mode", "gaming") == "gaming"
             continuous_gameplay = not gaming and pipeline.ENHANCEMENT_PRESET == "gaming"
+            no_facecam = False
             if gaming and cfg.get("auto_cam"):
                 self.log.emit("Détection automatique de la webcam…")
                 detected = pipeline.detect_facecam(self.video)
@@ -1483,7 +1484,8 @@ class Worker(QObject):
                     self.cam_detected.emit(detected)
                     self.log.emit("Webcam détectée : {cam_w}x{cam_h} en ({cam_x}, {cam_y}).".format(**detected))
                 else:
-                    self.log.emit("Webcam non détectée : utilisation des réglages manuels.")
+                    no_facecam = True
+                    self.log.emit("Webcam non détectée : mise en page gameplay plein cadre, sans zone webcam.")
             # Les réglages sont exprimés sur une base 1920x1080 ; on les rend indépendants de la résolution réelle.
             if gaming:
                 pipeline.FACECAM_CROP = (f"iw*{cfg['cam_w'] / 1920:.5f}:ih*{cfg['cam_h'] / 1080:.5f}:"
@@ -1547,7 +1549,7 @@ class Worker(QObject):
                     self._check()
                     before = (float(clip["start_time"]), float(clip["end_time"]))
                     if not pipeline.refine_gaming_clip(self.video, clip, words, video_duration,
-                                                       camera if len(camera) == 4 else None):
+                                                       camera if len(camera) == 4 and not no_facecam else None):
                         self.log.emit(f"[Gaming] Analyse de l'action impossible pour {clip.get('clip_id')}.")
                     elif before != (clip["start_time"], clip["end_time"]):
                         self.log.emit(
@@ -1656,9 +1658,11 @@ class Worker(QObject):
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
                 out = pipeline.OUTPUT_DIR / f"{self.video.stem}_{clip_id}_{safe}.mp4"
                 self.log.emit(f"[{i + 1}/{len(clips)}] Rendu vidéo FFmpeg en cours…")
-                if gaming:
+                if gaming and not no_facecam:
                     camera = {key: cfg[key] for key in ("cam_w", "cam_h", "cam_x", "cam_y")}
                     pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, camera)
+                elif no_facecam:
+                    pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, gameplay_layout=True)
                 else:
                     pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, mode="normal")
                 for overlay in plan.get("overlays", []):

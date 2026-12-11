@@ -477,3 +477,87 @@ def test_real_transition_fades_at_cut_without_shortening(tmp_path, monkeypatch):
     assert pipeline.get_video_duration(output) == pytest.approx(2, abs=0.15)
     assert _frame_at(output, 0.9)[60, 80, 2] < _frame_at(output, 0.2)[60, 80, 2] / 2
     assert _frame_at(output, 1.0)[60, 80, 0] < _frame_at(output, 1.6)[60, 80, 0] / 2
+
+
+def test_elision_split_by_clip_start_keeps_its_first_letter():
+    words = [{"word": "Maman,", "start": 0.2, "end": 0.6}, {"word": "c", "start": 0.8, "end": 1.0},
+             {"word": "'est", "start": 1.05, "end": 1.3}, {"word": "un", "start": 1.3, "end": 1.5}]
+    mapped = pipeline._map_words_to_cuts(words, 1.0, [{"start": 0, "end": 2}])
+    assert [word["word"] for word in mapped] == ["c'est", "un"]
+
+
+def _red_meme_render(tmp_path, monkeypatch, position):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    video, memes = tmp_path / "source.mp4", tmp_path / "memes"
+    memes.mkdir()
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:r=10", "-t", "1",
+                    "-c:v", "libx264", str(video)], check=True, capture_output=True)
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "color=red:s=64x48", "-frames:v", "1",
+                    str(memes / "red.png")], check=True, capture_output=True)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "MEMES_DIR", memes)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / f"{position}.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": position, "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}],
+         "overlays": [{"time": 0, "duration": 1, "meme_file": "red.png", "position": position}]},
+        [{"word": "bonjour", "start": 0.1, "end": 0.9}], output, mode="normal",
+    )
+    column = _frame_at(output, 0.5)[:, 540].astype(int)
+    red = (column[:, 0] > 180) & (column[:, 1] < 100) & (column[:, 2] < 100)
+    return red, pipeline.subtitle_band()
+
+
+@pytest.mark.parametrize("position", ["bottom_right", "bottom_left", "center"])
+def test_preset_meme_positions_never_cover_subtitles(tmp_path, monkeypatch, position):
+    red, (top, bottom) = _red_meme_render(tmp_path, monkeypatch, position)
+    assert red.any()
+    assert not red[top:bottom].any()
+
+
+def test_gaming_render_without_webcam_uses_full_gameplay_with_square_pixels(tmp_path, monkeypatch):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    source = tmp_path / "source.mp4"
+    # Zone rouge à l'emplacement de la webcam par défaut : elle ne doit pas remplir le haut du rendu
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i",
+        "color=green:s=1280x720:r=10:d=1,drawbox=x=880:y=533:w=220:h=187:color=red:t=fill",
+        "-c:v", "libx264", str(source),
+    ], check=True, capture_output=True)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    monkeypatch.setattr(pipeline, "detect_facecam", lambda *args: None)
+    output = tmp_path / "nocam.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        source, {"clip_id": "nocam", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}]}, [], output, mode="gaming",
+    )
+    frame = _frame_at(output, 0.5)
+    assert frame[300, 540, 0] < 150
+    assert frame[960, 300, 1] > 100
+    with av.open(str(output)) as container:
+        assert container.streams.video[0].sample_aspect_ratio in (None, 1)
+
+
+def test_gaming_render_with_webcam_has_square_pixels(tmp_path, monkeypatch):
+    ffmpeg = shutil.which(pipeline.FFMPEG)
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    source = tmp_path / "source.mp4"
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=10:d=1",
+                    "-c:v", "libx264", str(source)], check=True, capture_output=True)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "export_profile", "fast")
+    output = tmp_path / "cam.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        source, {"clip_id": "cam", "start_time": 0, "end_time": 1},
+        {"cuts_to_keep": [{"start": 0, "end": 1}]}, [], output,
+        detected_camera={"cam_x": 1590, "cam_y": 99, "cam_w": 330, "cam_h": 340}, mode="gaming",
+    )
+    with av.open(str(output)) as container:
+        assert container.streams.video[0].sample_aspect_ratio in (None, 1)

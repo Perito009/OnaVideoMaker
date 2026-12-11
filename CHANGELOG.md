@@ -13,6 +13,10 @@ Toutes les modifications notables sont documentées dans ce fichier.
 
 ### Corrigé
 - Les clips MP4 sont exportés en H.264 4:2:0 pour être lisibles par les lecteurs Windows qui ne prennent pas en charge le H.264 4:4:4.
+- Mode gaming avec détection automatique de la webcam : si aucune webcam n'est trouvée, le clip passe en mise en page gameplay plein cadre au lieu d'afficher en haut un zoom flou de l'interface du jeu.
+- Les mèmes placés automatiquement ne recouvrent plus les sous-titres : ils sont décalés juste au-dessus (ou en dessous si la place manque).
+- Les clips des modes gaming et normal sont exportés avec des pixels carrés (SAR 1:1), comme le mode gameplay seul.
+- Un sous-titre n'affiche plus un mot coupé comme « 'est » quand le clip commence au milieu d'une élision : le mot complet « c'est » est affiché.
 
 ### À Venir
 - 🌍 Export directe vers TikTok/Instagram
