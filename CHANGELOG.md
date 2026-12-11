@@ -7,11 +7,18 @@ Toutes les modifications notables sont documentées dans ce fichier.
 ## [Unreleased]
 
 ### Amélioré
+- « Nombre de vidéos » va maintenant de 3 à 20.
+- La case « Vérifier chaque plan avant le rendu » est supprimée : elle faisait doublon avec « Choisir et placer mes mèmes pour chaque clip », qui ouvre le même studio avant chaque rendu.
 - Mode gaming : les combats sont inclus en entier. Le début et la fin de chaque clip sont ajustés à partir du mouvement à l'image (hors webcam) et du volume sonore, jusqu'à 30 s avant et 40 s après, dans une limite de 3 min.
 - Les passages d'action sans parole ne sont plus supprimés par les jump cuts.
 - Les clips ne coupent plus une phrase en plein milieu au début ou à la fin.
+- Variété des mèmes et des sons : chaque fichier est utilisé une fois avant qu'un autre ne soit répété, aucun mème ni son n'est répété dans un même clip, et l'historique d'utilisation (`work/asset_usage.json`) est conservé d'une vidéo à l'autre pour proposer d'abord les fichiers les moins utilisés.
+
+### Supprimé
+- Option Giphy (clé API et téléchargement de mèmes web) : seuls les mèmes de `assets/memes/` sont utilisés. Les fichiers déjà téléchargés restent utilisables.
 
 ### Corrigé
+- Son : le volume final est mesuré sur le mix réel et ramené à -14 LUFS (au lieu d'écarts de -13 à -17 LUFS), avec un limiteur à -1,5 dBTP pour éviter la saturation. Les bruitages sont mesurés et réglés automatiquement 4 LU sous la voix, au lieu de varier de -28 à -9 LUFS selon le fichier.
 - Les clips MP4 sont exportés en H.264 4:2:0 pour être lisibles par les lecteurs Windows qui ne prennent pas en charge le H.264 4:4:4.
 - Mode gaming avec détection automatique de la webcam : si aucune webcam n'est trouvée, le clip passe en mise en page gameplay plein cadre au lieu d'afficher en haut un zoom flou de l'interface du jeu.
 - Les mèmes placés automatiquement ne recouvrent plus les sous-titres : ils sont décalés juste au-dessus (ou en dessous si la place manque).

@@ -120,7 +120,7 @@ fondus au noir et audio qui ne raccourcissent pas le clip.
 
 Saisissez vos clés dans l'interface ou définissez les variables d'environnement
 `OPENAI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`,
-`DEEPSEEK_API_KEY` et, facultativement, `GIPHY_API_KEY`. L'application ne charge
+et `DEEPSEEK_API_KEY`. L'application ne charge
 pas automatiquement de fichier `.env`. Si « Mémoriser » est activé, les clés sont
 chiffrées avec Windows (DPAPI) et ne peuvent être relues que par le même compte
 Windows sur ce PC ; hors Windows, elles restent en clair.
@@ -160,7 +160,7 @@ python desktop_app.py
 python main.py
 ```
 Le mode CLI recherche une vidéo MP4 dans `input` et écrit les clips dans `output`.
-Il utilise les variables d'environnement `OPENAI_API_KEY` et `GIPHY_API_KEY`.
+Il utilise la variable d'environnement `OPENAI_API_KEY`.
 
 ---
 
@@ -244,7 +244,7 @@ brew install ffmpeg
 
 ### Problème de mèmes
 - Assurez-vous que `assets/memes/` contient des fichiers PNG/GIF
-- Vérifiez votre clé Giphy pour les mèmes web
+- Donnez des noms explicites aux fichiers ou décrivez-les dans `assets/memes/descriptions.json`
 - Vérifiez que le contenu et le ton des fichiers correspondent au clip
 
 ---

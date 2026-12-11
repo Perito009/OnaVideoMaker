@@ -124,13 +124,10 @@ pip install --upgrade pip
    - Dimension recommandée: 400x400 pixels
    - Copiez-les dans `assets/memes/`
 
-3. **Utilisez Giphy (web):**
-   - Obtenez une clé Giphy: [developers.giphy.com](https://developers.giphy.com)
-   - Ajoutez-la à `.env`:
-     ```env
-     GIPHY_API_KEY=your_key_here
-     ```
-   - Redémarrez l'application
+3. **Donnez des noms explicites:**
+   - L'IA choisit d'après le nom du fichier (ex. `chat_choque.mp4`) ou `assets/memes/descriptions.json`
+   - Les fichiers aux noms opaques (`stock_123.mp4`) sans description ne sont jamais utilisés
+   - Plus la bibliothèque est grande, plus les clips sont variés : un mème n'est réutilisé qu'une fois tous les autres passés
 
 ---
 

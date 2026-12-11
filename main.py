@@ -5,13 +5,10 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 from collections import defaultdict
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
-from urllib.parse import urlsplit
 import av
-import requests
 from faster_whisper import WhisperModel
 from faster_whisper.utils import download_model
 
@@ -103,7 +100,6 @@ else:
     # La vraie validation se fera dans Worker.run() quand l'utilisateur lance le traitement
     client = None
 
-GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "")
 MODEL_NAME = "gpt-4o-mini"
 
 # Profils d'export intelligents (v1.2.0 - Optimisation CRF)
@@ -239,11 +235,10 @@ def prune_invisible_overlays(plan: dict, clip_duration: float) -> int:
     kept, removed = [], 0
     for overlay in plan.get("overlays", []):
         meme = str(overlay.get("meme_file") or "").strip()
-        query = str(overlay.get("search_meme_query") or "").strip()
-        if meme or query:
+        if meme:
             try:
-                meme_path = _resolve_asset_path(MEMES_DIR, meme, "Mème") if meme else None
-                visible = bool(meme_path and meme_path.is_file()) or (not meme and bool(query))
+                meme_path = _resolve_asset_path(MEMES_DIR, meme, "Mème")
+                visible = meme_path.is_file()
             except ValueError:
                 visible = False
             if visible and "timeline_time" not in overlay:
@@ -256,12 +251,11 @@ def prune_invisible_overlays(plan: dict, clip_duration: float) -> int:
                 except (TypeError, ValueError):
                     visible = False
             if not visible:
-                print(f"[Overlay] Mème retiré (invisible au rendu) : {meme or query}")
+                print(f"[Overlay] Mème retiré (invisible au rendu) : {meme}")
                 overlay["meme_file"] = ""
-                overlay["search_meme_query"] = ""
                 overlay["sfx_file"] = ""
                 removed += 1
-        if overlay.get("meme_file") or overlay.get("search_meme_query") or overlay.get("sfx_file"):
+        if overlay.get("meme_file") or overlay.get("sfx_file"):
             kept.append(overlay)
     plan["overlays"] = kept
     return removed
@@ -1038,12 +1032,12 @@ Règles strictes :
 - Crossfades : indique les coupures à adoucir dans "crossfades" (durée: 0.2-0.5s). Elles produisent des fondus au noir et audio sans raccourcir la timeline.
 - Si "continuous_gameplay" est vrai, remplace les trois règles ci-dessus : garde un seul intervalle continu dans "cuts_to_keep", de la préparation immédiate de l'action à la fin de la réaction. Garde le combat et les silences utiles ; retire seulement l'attente avant l'action et les digressions après la réaction. Ne coupe pas une phrase en deux. Laisse "crossfades" et "zoom_events" vides : aucune webcam, priorité à la lisibilité du jeu. Déduis les repères des paroles fournies ; ne prétends pas avoir vu les images.
 - Ton avant tout : classe le clip en "serious", "funny" ou "neutral" d'après son titre, sa raison et sa transcription. N'utilise jamais viral_score seul pour décider du ton.
-- Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. Privilégie la pertinence au contexte et au ton avant la diversité. Si plusieurs choix conviennent aussi bien, préfère ceux qui ne figurent pas dans "used_assets" ou "used_search_queries" ; sinon, tu peux réutiliser un choix pertinent.
-  1. Choisis un mème uniquement s'il correspond au moment et au ton. Consulte "asset_descriptions" si disponible. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo, cherche un mème précis avec "search_meme_query" ou n'ajoute pas d'overlay.
+- Overlays (Mèmes & SFX) : zéro overlay est préférable à un overlay qui contredit le ton. Maximum 1 à 2 overlays par clip. Privilégie la pertinence au contexte et au ton. Les listes "available_memes" et "available_sfx" ne contiennent que les fichiers pas encore utilisés dans cette série de clips, triés du moins utilisé au plus utilisé : à pertinence égale, prends le premier. N'utilise jamais deux fois le même mème ni le même son dans un clip.
+  1. Choisis un mème uniquement s'il correspond au moment et au ton. Consulte "asset_descriptions" si disponible. Les noms de fichiers sont parfois opaques et ne décrivent pas leur contenu : dans ce cas, ne prétends pas connaître la vidéo et n'utilise pas ce fichier.
   2. Pour une scène sérieuse, dramatique ou émouvante, n'ajoute aucune blague, réaction comique, rire ni bruitage humoristique. Un mème sobre et pertinent est facultatif; sinon, laisse le mème et le son vides.
   3. Pour une scène drôle, choisis une réaction humoristique adaptée; un rire ou un autre SFX comique est facultatif et doit réellement renforcer la blague.
   4. Utilise uniquement un fichier de "available_sfx" dans "sfx_file" (ou ""). Utilise les descriptions fournies, sinon les noms de fichiers; si aucun ne convient au ton, laisse "sfx_file" vide. Ne traite pas un SFX comme une musique de fond.
-  5. Si AUCUN fichier local ne correspond, laisse "meme_file" vide ("") et indique 2 à 3 mots-clés simples en anglais dans "search_meme_query" pour télécharger un mème adapté. La requête doit refléter précisément CE clip.
+  5. Utilise uniquement un fichier de "available_memes" dans "meme_file". Si aucun ne correspond, laisse "meme_file" vide ("").
   6. Les positions autorisées sont : "bottom_right", "top_right", "bottom_left" - VARIE les positions aussi.
 
 Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
@@ -1056,8 +1050,7 @@ Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
     {
       "time": 5.0,
       "duration": 2.0,
-      "meme_file": "",
-      "search_meme_query": "<2-3 mots-clés anglais propres à CE moment, ou vide>",
+      "meme_file": "<nom exact issu de available_memes, ou vide>",
       "sfx_file": "<nom exact issu de available_sfx, ou vide>",
       "position": "bottom_right"
     }
@@ -1067,6 +1060,67 @@ Réponds UNIQUEMENT avec un JSON valide suivant ce schéma :
 
 TARGET_LUFS = -14
 TARGET_TRUE_PEAK = -1.5
+# Marge sous le true peak : le limiteur travaille sur les échantillons, l'encodage AAC ajoute un léger dépassement
+TRUE_PEAK_MARGIN_DB = 1.0
+SFX_BELOW_VOICE_LU = 4.0
+MAX_GAIN_DB = 40.0
+_LOUDNESS_CACHE: dict[tuple, float | None] = {}
+
+
+def _clamp_gain(gain_db: float) -> float:
+    # Seule l'amplification est plafonnée, pour ne pas faire ressortir le bruit d'une source presque muette
+    return min(MAX_GAIN_DB, gain_db)
+
+
+def _ffmpeg_stderr(args: list[str]) -> str | None:
+    cmd = [FFMPEG, "-hide_banner", "-nostats", *args]
+    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    if (proc.returncode & 0xFFFFFFFF) == 0xC0000135 and shutil.which("ffmpeg"):
+        cmd[0] = shutil.which("ffmpeg")
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    return proc.stderr.decode("utf-8", errors="replace") if proc.returncode == 0 else None
+
+
+def _loudness_from_graph(input_args: list[str], filter_parts: list[str], label: str) -> float | None:
+    """Sonie intégrée (LUFS) de la sortie `label` du graphe ; None si silence ou mesure impossible."""
+    graph = ";".join([*filter_parts, f"{label}loudnorm=I={TARGET_LUFS}:TP={TARGET_TRUE_PEAK}:print_format=json[meter]"])
+    stderr = _ffmpeg_stderr([*input_args, "-filter_complex", graph, "-map", "[meter]", "-f", "null", "-"])
+    match = re.search(r'"input_i"\s*:\s*"([^"]+)"', stderr or "")
+    try:
+        value = float(match.group(1)) if match else None
+    except ValueError:
+        return None
+    return value if value is not None and math.isfinite(value) and value > -70 else None
+
+
+def measure_loudness(path: Path) -> float | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    if key not in _LOUDNESS_CACHE:
+        _LOUDNESS_CACHE[key] = _loudness_from_graph(["-i", str(path)], [], "[0:a]")
+    return _LOUDNESS_CACHE[key]
+
+
+def _audio_mix_filters(voice: str | None, sfx: list[tuple[str, int, float]], music: str | None,
+                       music_volume: str, duration: float) -> tuple[list[str], str | None]:
+    """Graphe de mixage voix + sons de mèmes (gain dB, décalage ms) + musique ; renvoie (filtres, étiquette de sortie)."""
+    parts, streams = [], [voice] if voice else []
+    for n, (label, delay_ms, gain_db) in enumerate(sfx):
+        parts.append(f"{label}volume={gain_db:.2f}dB,adelay={delay_ms}|{delay_ms}[sfx_{n}]")
+        streams.append(f"[sfx_{n}]")
+    if music:
+        parts.append(f"{music}atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,{music_volume}[music]")
+        streams.append("[music]")
+    if len(streams) <= 1:
+        return parts, streams[0] if streams else None
+    mix = f"{''.join(streams)}amix=inputs={len(streams)}:duration={'longest' if music else 'first'}:normalize=0"
+    if music:
+        mix += f",atrim=duration={duration:.3f}"
+    parts.append(f"{mix}[mix]")
+    return parts, "[mix]"
 
 
 def _has_audio_stream(video_path: Path) -> bool:
@@ -1125,125 +1179,47 @@ def _asset_tone(filename: str) -> str:
     return "unknown"
 
 
-def _web_meme_name(query: str) -> str:
-    """Nom du fichier local associé à une recherche de mème web."""
-    safe_name = re.sub(r"[^a-z0-9_]+", "_", query.strip().lower()).strip("_")[:35]
-    return f"web_{safe_name}.mp4"
+ASSET_USAGE_FILE = "asset_usage.json"
 
 
-MAX_GIPHY_MP4_BYTES = 25 * 1024 * 1024
-
-
-def _is_giphy_media_url(url: str) -> bool:
+def load_asset_usage() -> dict[str, dict[str, int]]:
+    """Nombre d'utilisations de chaque mème et son de mème sur les vidéos précédentes."""
     try:
-        parsed = urlsplit(url)
-        hostname = (parsed.hostname or "").lower()
-        return (
-            parsed.scheme == "https"
-            and re.fullmatch(r"media\d*\.giphy\.com", hostname) is not None
-            and parsed.username is None
-            and parsed.password is None
-            and parsed.port in (None, 443)
-        )
-    except ValueError:
-        return False
+        data = json.loads((WORK_DIR / ASSET_USAGE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    usage = {}
+    for kind in ("memes", "sfx"):
+        entries = data.get(kind) if isinstance(data, dict) else None
+        usage[kind] = {str(name): count for name, count in entries.items()
+                       if isinstance(count, int) and count > 0} if isinstance(entries, dict) else {}
+    return usage
 
 
-def fetch_meme_from_web(query: str) -> str | None:
-    """Télécharge un mème MP4 depuis Giphy et le sauvegarde dans assets/memes/."""
-    clean_query = query.strip()
-    if not clean_query or not GIPHY_API_KEY:
-        return None
+def record_asset_usage(plan: dict) -> None:
+    usage = load_asset_usage()
+    for overlay in plan.get("overlays", []):
+        for kind, key in (("memes", "meme_file"), ("sfx", "sfx_file")):
+            name = str(overlay.get(key) or "").strip()
+            if name:
+                usage[kind][name] = usage[kind].get(name, 0) + 1
+    try:
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        (WORK_DIR / ASSET_USAGE_FILE).write_text(json.dumps(usage, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:
+        print(f"[Overlay] WARN Historique des mèmes non enregistré : {exc}")
 
-    target_path = MEMES_DIR / _web_meme_name(clean_query)
-    if target_path.exists():
-        return target_path.name
 
-    max_retries = 3
-    for attempt in range(max_retries):
-        temporary_path = None
-        video_response = None
-        try:
-            resp = requests.get(
-                "https://api.giphy.com/v1/gifs/search",
-                params={
-                    "api_key": GIPHY_API_KEY,
-                    "q": clean_query,
-                    "limit": 1,
-                    "rating": "pg-13",
-                },
-                timeout=(3, 10),
-                allow_redirects=False,
-            )
-            if 300 <= resp.status_code < 400:
-                print("[Giphy] ERR Redirection API refusée.")
-                return None
-            resp.raise_for_status()
-            data = resp.json()
-            if not data.get("data"):
-                print(f"[Giphy] WARN  Même non trouvé: '{clean_query}'")
-                return None
+def rotate_assets(available: list[str], used: set[str], last: set[str], history: dict[str, int]) -> list[str]:
+    """Fichiers proposés au monteur IA : ceux pas encore utilisés dans la session, du moins au plus utilisé.
 
-            gif_data = data["data"][0]
-            images = gif_data.get("images") or {}
-            # On télécharge uniquement un fichier MP4 : l'URL de la page giphy.com répond 403
-            download_url = next(
-                (images[key]["mp4"] for key in ("original_mp4", "fixed_height", "downsized_small")
-                 if isinstance(images.get(key), dict) and images[key].get("mp4")),
-                gif_data.get("mp4_url"),
-            )
-            if not download_url:
-                print(f"[Giphy] WARN  Format même incompatible: '{clean_query}'")
-                return None
-            if not isinstance(download_url, str) or not _is_giphy_media_url(download_url):
-                print("[Giphy] ERR Hôte de téléchargement non autorisé.")
-                return None
-
-            video_response = requests.get(
-                download_url, timeout=(3, 15), stream=True, allow_redirects=False
-            )
-            if 300 <= video_response.status_code < 400:
-                print("[Giphy] ERR Redirection du téléchargement refusée.")
-                return None
-            video_response.raise_for_status()
-            content_length = video_response.headers.get("content-length")
-            if content_length and int(content_length) > MAX_GIPHY_MP4_BYTES:
-                print("[Giphy] ERR Fichier téléchargé trop volumineux.")
-                return None
-
-            total_size = 0
-            with tempfile.NamedTemporaryFile(
-                suffix=".mp4", dir=MEMES_DIR, delete=False
-            ) as temporary_file:
-                temporary_path = Path(temporary_file.name)
-                for chunk in video_response.iter_content(chunk_size=64 * 1024):
-                    if not chunk:
-                        continue
-                    total_size += len(chunk)
-                    if total_size > MAX_GIPHY_MP4_BYTES:
-                        print("[Giphy] ERR Fichier téléchargé trop volumineux.")
-                        return None
-                    temporary_file.write(chunk)
-            if total_size == 0:
-                print("[Giphy] ERR Fichier téléchargé vide.")
-                return None
-            temporary_path.replace(target_path)
-            size_mb = total_size / (1024 * 1024)
-            print(f"[Giphy] OK Même téléchargé: {target_path.name} ({size_mb:.2f} MB)")
-            return target_path.name
-        except (requests.RequestException, ValueError) as exc:
-            if attempt < max_retries - 1:
-                print(f"[Giphy]  Retry {attempt + 1}/{max_retries}... ({exc})")
-                time.sleep(2 ** attempt)  # Exponential backoff
-            else:
-                print(f"[Giphy] ERR Échec après {max_retries} tentatives: {exc}")
-                return None
-        finally:
-            if video_response is not None:
-                video_response.close()
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
-    return None
+    Quand toute la bibliothèque a servi, un nouveau cycle commence sans reprendre ceux du clip précédent.
+    """
+    fresh = [name for name in available if name not in used]
+    if not fresh:
+        used.clear()
+        fresh = [name for name in available if name not in last] or list(available)
+    return sorted(fresh, key=lambda name: (history.get(name, 0), name))
 
 
 # ==========================================
@@ -1262,6 +1238,20 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
         assets = {**assets, "available_memes": []}
     if disable_sfx:
         assets = {**assets, "available_sfx": []}
+    if used_assets is not None:
+        history = used_assets.get("history") or {}
+        assets = {
+            **assets,
+            **{
+                f"available_{kind}": rotate_assets(
+                    assets.get(f"available_{kind}", []),
+                    used_assets.setdefault(kind, set()),
+                    used_assets.get(f"last_{kind}", set()),
+                    history.get(kind, {}),
+                )
+                for kind in ("memes", "sfx")
+            },
+        }
 
     relative_words = [
         {
@@ -1291,11 +1281,6 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             "words": relative_words,
             "assets": assets,
             "asset_descriptions": descriptions,
-            "used_assets": {
-                "memes": sorted(used_assets.get("memes", set())) if used_assets else [],
-                "sfx": sorted(used_assets.get("sfx", set())) if used_assets else [],
-            },
-            "used_search_queries": sorted(used_assets.get("queries", set())) if used_assets else [],
         },
         ensure_ascii=False,
     )
@@ -1311,8 +1296,8 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
                 'de "available_music" adapté au ton et au contexte, ou "" si aucun ne convient. '
                 'Utilise les descriptions lorsqu’elles existent.' if music_enabled else ""
             ) + (
-                '\nLes mèmes sont désactivés : laisse toujours "meme_file" et '
-                '"search_meme_query" vides. Les bruitages restent autorisés.' if disable_memes and not disable_sfx else ""
+                '\nLes mèmes sont désactivés : laisse toujours "meme_file" vide. '
+                'Les bruitages restent autorisés.' if disable_memes and not disable_sfx else ""
                             ) + (
                                 '\nLes sons de mèmes sont désactivés : laisse toujours "sfx_file" vide.' if disable_sfx else ""
             )},
@@ -1359,40 +1344,39 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             print(f"[Musique] Ton incompatible ou non identifiable : {music}")
             plan["music_file"] = ""
 
-    if used_assets is not None:
-        used_assets.setdefault("queries", set())
+    chosen = {"memes": set(), "sfx": set()}
     for overlay in plan.get("overlays", []):
+        overlay.pop("search_meme_query", None)
         if disable_memes:
             overlay["meme_file"] = ""
-            overlay["search_meme_query"] = ""
         if disable_sfx:
             overlay["sfx_file"] = ""
         meme = overlay.get("meme_file", "").strip()
         sfx = overlay.get("sfx_file", "").strip()
-        query = overlay.get("search_meme_query", "").strip()
 
         if meme and meme not in assets.get("available_memes", []):
-            print(f"[Overlay] Mème absent de la bibliothèque, ignoré : {meme}")
+            print(f"[Overlay] Mème déjà utilisé ou absent de la bibliothèque, ignoré : {meme}")
             overlay["meme_file"] = ""
             meme = ""
         if sfx and sfx not in assets.get("available_sfx", []):
-            print(f"[Overlay] Bruitage absent de la bibliothèque, ignoré : {sfx}")
+            print(f"[Overlay] Son déjà utilisé ou absent de la bibliothèque, ignoré : {sfx}")
+            overlay["sfx_file"] = ""
+            sfx = ""
+        if meme in chosen["memes"]:
+            print(f"[Overlay] Mème en double dans le clip, ignoré : {meme}")
+            overlay["meme_file"] = ""
+            meme = ""
+        if sfx in chosen["sfx"]:
+            print(f"[Overlay] Son en double dans le clip, ignoré : {sfx}")
             overlay["sfx_file"] = ""
             sfx = ""
 
-        if plan["clip_tone"] in ("serious", "funny"):
-            meme_candidate = meme or query
-            meme_tone = descriptions["memes"].get(meme, {}).get("tone", _asset_tone(meme_candidate))
-            if (
-                meme_candidate
-                and meme_tone in ("serious", "funny")
-                and meme_tone != plan["clip_tone"]
-            ):
-                print(f"[Ton] Meme incompatible ignoré ({plan['clip_tone']}) : {meme_candidate}")
+        if plan["clip_tone"] in ("serious", "funny") and meme:
+            meme_tone = descriptions["memes"].get(meme, {}).get("tone", _asset_tone(meme))
+            if meme_tone in ("serious", "funny") and meme_tone != plan["clip_tone"]:
+                print(f"[Ton] Meme incompatible ignoré ({plan['clip_tone']}) : {meme}")
                 overlay["meme_file"] = ""
-                overlay["search_meme_query"] = ""
                 meme = ""
-                query = ""
 
         sfx_tone = descriptions["sfx"].get(sfx, {}).get("tone", _asset_tone(sfx))
         if plan["clip_tone"] in ("serious", "funny") and sfx and sfx_tone != plan["clip_tone"]:
@@ -1400,9 +1384,15 @@ def run_agent_2(clip_info: dict, words_data: list[dict], assets: dict, used_asse
             overlay["sfx_file"] = ""
             sfx = ""
 
-        if not meme and query and used_assets is not None:
-            used_assets["queries"].add(query.lower())
+        if meme:
+            chosen["memes"].add(meme)
+        if sfx:
+            chosen["sfx"].add(sfx)
 
+    if used_assets is not None:
+        for kind in ("memes", "sfx"):
+            used_assets[kind].update(chosen[kind])
+            used_assets[f"last_{kind}"] = chosen[kind]
     return plan
 
 
@@ -1792,7 +1782,8 @@ def render_clip_with_ffmpeg(
         music_path = _resolve_asset_path(MUSIC_DIR, music_name, "Musique")
         if not music_path.is_file():
             raise ValueError(f"Musique introuvable : {music_name}")
-        inputs.extend(["-stream_loop", "-1", "-t", f"{expected_duration:.3f}", "-i", str(music_path)])
+        music_input = ["-stream_loop", "-1", "-t", f"{expected_duration:.3f}", "-i", str(music_path)]
+        inputs.extend(music_input)
         music_idx = input_idx
         input_idx += 1
 
@@ -1813,13 +1804,6 @@ def render_clip_with_ffmpeg(
                 continue
             start_t, end_t = mapped_overlay[0]
         meme_name = ov.get("meme_file", "").strip()
-        search_query = ov.get("search_meme_query", "").strip()
-        if not meme_name and search_query:
-            downloaded_name = fetch_meme_from_web(search_query)
-            if downloaded_name:
-                meme_name = downloaded_name
-                ov["meme_file"] = downloaded_name
-
         sfx_name = ov.get("sfx_file", "").strip()
         meme_path = _resolve_asset_path(MEMES_DIR, meme_name, "Mème") if meme_name else None
         sfx_path = _resolve_asset_path(SFX_DIR, sfx_name, "Bruitage") if sfx_name else None
@@ -1852,6 +1836,7 @@ def render_clip_with_ffmpeg(
                 "position_xy": ov.get("position_xy"),
                 "meme_idx": meme_idx,
                 "sfx_idx": sfx_idx,
+                "sfx_path": sfx_path if sfx_idx is not None else None,
             })
 
     # 4. Construire le graphe de filtres vidéo (Cadrage 9:16 + Zooms + Mèmes + Sous-titres)
@@ -1953,50 +1938,52 @@ def render_clip_with_ffmpeg(
 
     filter_parts.append(f"[{current_v}]subtitles='{ass_escaped}'[vout]")
 
-    # 5. Construire le mixage audio (Voix originale + SFX décalés), puis normaliser le volume final
+    # 5. Mixage audio : voix + sons de mèmes calés sur le niveau de la voix + musique,
+    #    puis gain mesuré sur le mixage réel pour atteindre TARGET_LUFS sans saturer
     has_voice = _has_audio_stream(merged_raw)
-    sfx_streams = ["[0:a]"] if has_voice else []
-
-    for idx, ov in enumerate(valid_overlays):
+    voice_lufs = measure_loudness(merged_raw) if has_voice else None
+    sfx_level = (voice_lufs if voice_lufs is not None else TARGET_LUFS) - SFX_BELOW_VOICE_LU
+    sfx_items = []
+    for ov in valid_overlays:
         if ov["sfx_idx"] is not None:
-            delay_ms = int(ov["time"] * 1000)
-            s_normalized = f"sfx_norm_{idx}"
-            s_delayed = f"sfx_d_{idx}"
+            sfx_lufs = measure_loudness(ov["sfx_path"])
+            gain = 0.0 if sfx_lufs is None else _clamp_gain(sfx_level - sfx_lufs)
+            sfx_items.append((ov["sfx_idx"], ov["sfx_path"], int(ov["time"] * 1000), gain))
 
-            filter_parts.append(
-                f"[{ov['sfx_idx']}:a]volume=1.0[{s_normalized}]"
-            )
-
-            # Les SFX restent sous la voix (0.6) ; le niveau global est ajusté après le mixage
-            filter_parts.append(
-                f"[{s_normalized}]volume=0.6,adelay={delay_ms}|{delay_ms}[{s_delayed}]"
-            )
-            sfx_streams.append(f"[{s_delayed}]")
-
+    music_volume = "volume=0.2"
     if music_idx is not None:
         speech = _speech_intervals(mapped_words)
         if speech:
             active = "+".join(f"between(t,{start:.3f},{end:.3f})" for start, end in speech)
             music_volume = f"volume='if(gt({active},0),0.08,0.2)':eval=frame"
-        else:
-            music_volume = "volume=0.2"
-        filter_parts.append(
-            f"[{music_idx}:a]atrim=duration={expected_duration:.3f},"
-            f"asetpts=PTS-STARTPTS,{music_volume}[music]"
-        )
-        sfx_streams.append("[music]")
 
-    if sfx_streams:
-        # Une seule entrée (voix seule) : pas de mixage, le filtre se branche directement sur le flux
-        mix_duration = "longest" if music_idx is not None else "first"
-        mix = (f"{''.join(sfx_streams)}amix=inputs={len(sfx_streams)}:duration={mix_duration}:normalize=0,"
-               if len(sfx_streams) > 1 else sfx_streams[0])
+    if has_voice or sfx_items or music_idx is not None:
+        # Mesure à blanc du mixage (audio seul) pour connaître le gain exact à appliquer
+        measure_inputs = ["-i", str(merged_raw)] + [arg for item in sfx_items for arg in ("-i", str(item[1]))]
+        measure_music = None
         if music_idx is not None:
-            mix += f"atrim=duration={expected_duration:.3f},"
-        # loudnorm (EBU R128) vise le niveau des plateformes ; il sort en 192 kHz, d'où aresample
+            measure_inputs += music_input
+            measure_music = f"[{len(sfx_items) + 1}:a]"
+        measure_parts, measure_label = _audio_mix_filters(
+            "[0:a]" if has_voice else None,
+            [(f"[{k}:a]", delay, gain) for k, (_, _, delay, gain) in enumerate(sfx_items, 1)],
+            measure_music, music_volume, expected_duration)
+        mix_lufs = _loudness_from_graph(measure_inputs, measure_parts, measure_label)
+        final_gain = 0.0 if mix_lufs is None else _clamp_gain(TARGET_LUFS - mix_lufs)
+        if mix_lufs is not None:
+            print(f"[Audio] Niveau mesuré {mix_lufs:.1f} LUFS, correction {final_gain:+.1f} dB (cible {TARGET_LUFS} LUFS)")
+
+        mix_parts, mix_label = _audio_mix_filters(
+            "[0:a]" if has_voice else None,
+            [(f"[{idx}:a]", delay, gain) for idx, _, delay, gain in sfx_items],
+            f"[{music_idx}:a]" if music_idx is not None else None, music_volume, expected_duration)
+        filter_parts.extend(mix_parts)
+        peak_limit = 10 ** ((TARGET_TRUE_PEAK - TRUE_PEAK_MARGIN_DB) / 20)
+        # Limitation suréchantillonnée ×4 : approxime un limiteur true-peak (les crêtes inter-échantillons
+        # réapparaissent sinon après l'encodage AAC)
         filter_parts.append(
-            f"{mix}loudnorm=I={TARGET_LUFS}:TP={TARGET_TRUE_PEAK}:LRA=11,"
-            f"aresample=48000,alimiter=limit=0.95:level=0[aout]"
+            f"{mix_label}volume={final_gain:.2f}dB,aresample=192000,"
+            f"alimiter=limit={peak_limit:.4f}:attack=5:release=50:level=0,aresample=48000[aout]"
         )
         audio_maps = ["-map", "[aout]"]
     else:
@@ -2058,7 +2045,7 @@ def process_vod(video_path: Path, chat_json_path: Path | None = None) -> None:
     print("[Détection] Analyse de la vidéo pour détecter la caméra automatiquement...")
     detected_camera = detect_facecam(video_path)
     
-    used_assets = {"memes": set(), "sfx": set(), "queries": set()}
+    used_assets = {"memes": set(), "sfx": set(), "history": load_asset_usage()}
     assets = get_available_assets()
     
     for clip_idx, clip in enumerate(clips, 1):
@@ -2073,15 +2060,7 @@ def process_vod(video_path: Path, chat_json_path: Path | None = None) -> None:
         safe_title = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("hook_title", clip_id))
         out_file = OUTPUT_DIR / f"{clip_id}_{safe_title[:40]}.mp4"
         render_clip_with_ffmpeg(video_path, clip, plan, words_data, out_file, detected_camera=detected_camera)
-
-        # Enregistre les assets utilisés (y compris les mèmes web téléchargés pendant le rendu)
-        for overlay in plan.get("overlays", []):
-            meme = overlay.get("meme_file", "").strip()
-            if meme:
-                used_assets["memes"].add(meme)
-            sfx = overlay.get("sfx_file", "").strip()
-            if sfx:
-                used_assets["sfx"].add(sfx)
+        record_asset_usage(plan)
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ def test_worker_routes_both_agents_to_selected_provider(provider, tmp_path, monk
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
     monkeypatch.setattr(pipeline, "get_available_assets", lambda: {"available_memes": [], "available_sfx": []})
     cfg = {
-        "provider": provider, "llm_key": "test-key", "giphy_key": "",
+        "provider": provider, "llm_key": "test-key", 
         "model": llm_providers.PROVIDERS[provider]["models"][0], "cam_w": 360,
         "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
@@ -162,7 +162,7 @@ def test_worker_continues_montage_and_warns_for_low_potential(agent_clips, tmp_p
     })
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
         "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
@@ -273,24 +273,48 @@ def _fake_llm(plan):
     return client
 
 
-def test_repeated_meme_search_keeps_llm_choice_instead_of_random_replacement():
-    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "",
-                          "search_meme_query": "confused travolta", "sfx_file": "", "position": "bottom_right"}]}
-    clip = {"start_time": 0, "end_time": 10}
-    used = {"memes": set(), "sfx": set(), "queries": set()}
+def test_used_memes_and_sounds_rotate_until_the_library_is_exhausted():
+    memes, sounds = ["a.mp4", "b.mp4", "c.mp4"], ["laugh.mp3", "gasp.mp3"]
+    used = {"memes": set(), "sfx": set(), "history": {"memes": {"a.mp4": 5, "b.mp4": 1}, "sfx": {}}}
+    offered, picks = [], ["b.mp4", "a.mp4", "c.mp4", "a.mp4"]
+    for meme in picks:
+        client = _fake_llm({"overlays": [{"time": 1, "duration": 2, "meme_file": meme,
+                                          "sfx_file": "laugh.mp3", "position": "bottom_right"}]})
+        plan = pipeline.run_agent_2({"start_time": 0, "end_time": 10}, [],
+                                    {"available_memes": memes, "available_sfx": sounds},
+                                    used_assets=used, llm_client=client)
+        payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
+        offered.append((payload["assets"]["available_memes"], plan["overlays"][0]["meme_file"],
+                        payload["assets"]["available_sfx"], plan["overlays"][0]["sfx_file"]))
 
-    first = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
-                                 used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
-    assert first["overlays"][0]["search_meme_query"] == "confused travolta"
+    # Clip 1 : bibliothèque complète, du moins au plus utilisé sur les vidéos précédentes
+    assert offered[0] == (["c.mp4", "b.mp4", "a.mp4"], "b.mp4", ["gasp.mp3", "laugh.mp3"], "laugh.mp3")
+    # Clip 2 : b et le rire ne sont plus proposés ; le rire redemandé est retiré
+    assert offered[1] == (["c.mp4", "a.mp4"], "a.mp4", ["gasp.mp3"], "")
+    assert offered[2] == (["c.mp4"], "c.mp4", ["gasp.mp3"], "")
+    # Bibliothèque épuisée : nouveau cycle, sans reprendre le mème du clip précédent
+    assert offered[3] == (["b.mp4", "a.mp4"], "a.mp4", ["gasp.mp3"], "")
 
-    second = pipeline.run_agent_2(clip, [], {"available_memes": [], "available_sfx": []},
-                                  used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
-    assert second["overlays"][0]["search_meme_query"] == "confused travolta"
 
-    third = pipeline.run_agent_2(clip, [], {"available_memes": ["local.mp4"], "available_sfx": []},
-                                 used_assets=used, llm_client=_fake_llm(json.loads(json.dumps(plan))))
-    assert third["overlays"][0]["meme_file"] == ""
-    assert third["overlays"][0]["search_meme_query"] == "confused travolta"
+def test_same_meme_or_sound_is_not_used_twice_in_one_clip():
+    plan = pipeline.run_agent_2(
+        {"start_time": 0, "end_time": 10}, [],
+        {"available_memes": ["a.mp4", "b.mp4"], "available_sfx": ["laugh.mp3"]},
+        llm_client=_fake_llm({"overlays": [
+            {"time": 1, "duration": 2, "meme_file": "a.mp4", "sfx_file": "laugh.mp3"},
+            {"time": 5, "duration": 2, "meme_file": "a.mp4", "sfx_file": "laugh.mp3"}]}),
+    )
+    assert [(o["meme_file"], o["sfx_file"]) for o in plan["overlays"]] == [("a.mp4", "laugh.mp3"), ("", "")]
+
+
+def test_asset_usage_history_is_saved_across_videos(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    assert pipeline.load_asset_usage() == {"memes": {}, "sfx": {}}
+    pipeline.record_asset_usage({"overlays": [{"meme_file": "a.mp4", "sfx_file": "laugh.mp3"}, {"meme_file": "b.mp4"}]})
+    pipeline.record_asset_usage({"overlays": [{"meme_file": "a.mp4", "sfx_file": ""}]})
+    assert pipeline.load_asset_usage() == {"memes": {"a.mp4": 2, "b.mp4": 1}, "sfx": {"laugh.mp3": 1}}
+    (tmp_path / pipeline.ASSET_USAGE_FILE).write_text("{corrompu", encoding="utf-8")
+    assert pipeline.load_asset_usage() == {"memes": {}, "sfx": {}}
 
 
 def test_cut_ending_on_clip_end_survives_float_rounding():
@@ -309,7 +333,7 @@ def test_small_ai_overshoot_of_a_cut_is_clamped_but_large_one_is_rejected():
 
 
 def test_disable_sfx_removes_meme_sounds_from_the_ai_plan():
-    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "x",
+    plan = {"overlays": [{"time": 1, "duration": 2, "meme_file": "",
                           "sfx_file": "boom.mp3", "position": "bottom_right"}]}
     result = pipeline.run_agent_2({"start_time": 0, "end_time": 10}, [], {"available_memes": [], "available_sfx": ["boom.mp3"]},
                                   llm_client=_fake_llm(plan), disable_sfx=True)
@@ -344,109 +368,19 @@ def test_dialog_adds_chosen_meme_sound_at_playhead(qt_app, tmp_path, monkeypatch
     sound.time.setValue(1.0)
     added = dialog.selected_plan()["overlays"]
     assert added == [{"time": 3.0, "timeline_time": 1.0, "duration": 0.5, "position": "bottom_right",
-                      "meme_file": "", "search_meme_query": "", "sfx_file": "boom.wav"}]
+                      "meme_file": "", "sfx_file": "boom.wav"}]
     muted = desktop_app.PlanPreviewDialog(
         "Clip", {"cuts_to_keep": [{"start": 0, "end": 4}], "overlays": []}, "", sfx_enabled=False)
     assert not hasattr(muted, "sounds_layout")
-
-
-def test_giphy_download_uses_the_mp4_file_not_the_page_url(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
-    api_response = MagicMock()
-    api_response.status_code = 200
-    api_response.json.return_value = {"data": [{
-        "url": "https://giphy.com/gifs/page",
-        "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
-    }]}
-    video_response = MagicMock()
-    video_response.status_code = 200
-    video_response.headers = {"content-length": "5"}
-    video_response.iter_content.return_value = [b"video"]
-    calls = []
-
-    def fake_get(url, **kwargs):
-        calls.append((url, kwargs))
-        return api_response if url.startswith("https://api.giphy.com/") else video_response
-
-    monkeypatch.setattr(pipeline.requests, "get", fake_get)
-    assert pipeline.fetch_meme_from_web("shocked cat") == "web_shocked_cat.mp4"
-    assert calls[-1][0] == "https://media.giphy.com/clip.mp4"
-    assert calls[-1][1]["allow_redirects"] is False
-    assert calls[-1][1]["stream"] is True
-    assert (tmp_path / "web_shocked_cat.mp4").read_bytes() == b"video"
-
-
-@pytest.mark.parametrize("download_url", [
-    "http://media.giphy.com/clip.mp4",
-    "https://media.giphy.com.evil.example/clip.mp4",
-])
-def test_giphy_rejects_untrusted_download_hosts(tmp_path, monkeypatch, download_url):
-    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
-    api_response = MagicMock()
-    api_response.status_code = 200
-    api_response.json.return_value = {"data": [{
-        "images": {"original_mp4": {"mp4": download_url}},
-    }]}
-    calls = []
-    monkeypatch.setattr(pipeline.requests, "get", lambda url, **kwargs: calls.append(url) or api_response)
-    assert pipeline.fetch_meme_from_web("shocked cat") is None
-    assert calls == ["https://api.giphy.com/v1/gifs/search"]
-    assert not (tmp_path / "web_shocked_cat.mp4").exists()
-
-
-def test_giphy_rejects_redirects_and_oversized_downloads(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "MEMES_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "GIPHY_API_KEY", "key")
-    monkeypatch.setattr(pipeline, "MAX_GIPHY_MP4_BYTES", 5)
-    api_response = MagicMock()
-    api_response.status_code = 200
-    api_response.json.return_value = {"data": [{
-        "images": {"original_mp4": {"mp4": "https://media.giphy.com/clip.mp4"}},
-    }]}
-    video_response = MagicMock()
-    video_response.status_code = 302
-    video_response.headers = {"content-length": "6"}
-    calls = []
-
-    def fake_get(url, **kwargs):
-        calls.append((url, kwargs))
-        return api_response if url.startswith("https://api.giphy.com/") else video_response
-
-    monkeypatch.setattr(pipeline.requests, "get", fake_get)
-    assert pipeline.fetch_meme_from_web("shocked cat") is None
-    assert calls[-1][1]["allow_redirects"] is False
-    assert not (tmp_path / "web_shocked_cat.mp4").exists()
-
-
-def test_repeated_assets_remain_available_and_are_not_replaced_at_random():
-    plan = {"clip_tone": "serious", "overlays": [
-        {"time": 1, "duration": 2, "meme_file": "sad_reaction.mp4", "search_meme_query": "",
-         "sfx_file": "dramatic.mp3", "position": "bottom_right"}]}
-    used = {"memes": {"sad_reaction.mp4"}, "sfx": {"dramatic.mp3"}, "queries": set()}
-    client = _fake_llm(plan)
-    result = pipeline.run_agent_2(
-        {"start_time": 0, "end_time": 10}, [],
-        {"available_memes": ["sad_reaction.mp4", "funny_reaction.mp4"],
-         "available_sfx": ["dramatic.mp3", "funny_laugh.mp3"]},
-        used_assets=used, llm_client=client,
-    )
-    assert result["overlays"][0]["meme_file"] == "sad_reaction.mp4"
-    assert result["overlays"][0]["sfx_file"] == "dramatic.mp3"
-    payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"])
-    assert set(payload["assets"]["available_memes"]) == {"sad_reaction.mp4", "funny_reaction.mp4"}
-    assert set(payload["assets"]["available_sfx"]) == {"dramatic.mp3", "funny_laugh.mp3"}
-    assert payload["used_assets"] == {"memes": ["sad_reaction.mp4"], "sfx": ["dramatic.mp3"]}
 
 
 def test_serious_clip_drops_humorous_sfx_and_provides_context_to_llm():
     client = _fake_llm({
         "clip_tone": "serious",
         "overlays": [
-            {"time": 1, "duration": 2, "meme_file": "funny_reaction.mp4", "search_meme_query": "",
+            {"time": 1, "duration": 2, "meme_file": "funny_reaction.mp4",
              "sfx_file": "A_raucous_crowd_laughing.mp3", "position": "bottom_right"},
-            {"time": 4, "duration": 2, "meme_file": "", "search_meme_query": "",
+            {"time": 4, "duration": 2, "meme_file": "",
              "sfx_file": "cinematic_drone.wav", "position": "top_right"},
         ],
     })
@@ -495,7 +429,7 @@ def test_funny_clip_keeps_matching_laughter_sfx():
         {"available_memes": [], "available_sfx": ["crowd_laughing.mp3"]},
         llm_client=_fake_llm({
             "clip_tone": "funny",
-            "overlays": [{"time": 1, "duration": 2, "meme_file": "", "search_meme_query": "",
+            "overlays": [{"time": 1, "duration": 2, "meme_file": "",
                           "sfx_file": "crowd_laughing.mp3", "position": "bottom_right"}],
         }),
     )
@@ -535,8 +469,8 @@ def test_invalid_asset_descriptions_are_reported(tmp_path, monkeypatch):
 
 def test_plan_preview_disables_selected_effects_without_mutating_original(qt_app):
     plan = {"music_file": "music.mp3", "cuts_to_keep": [{"start": 0.0, "end": 10.0}], "overlays": [
-        {"time": 1, "meme_file": "meme.mp4", "search_meme_query": "", "sfx_file": "laugh.mp3"},
-        {"time": 4, "meme_file": "", "search_meme_query": "surprised cat", "sfx_file": "boom.mp3"},
+        {"time": 1, "meme_file": "meme.mp4", "sfx_file": "laugh.mp3"},
+        {"time": 4, "meme_file": "", "sfx_file": "boom.mp3"},
     ]}
     dialog = desktop_app.PlanPreviewDialog("Clip", plan, "Bonjour")
     dialog.choices[0][0].setChecked(False)
@@ -545,7 +479,6 @@ def test_plan_preview_disables_selected_effects_without_mutating_original(qt_app
     selected = dialog.selected_plan()
     assert selected["overlays"][0]["meme_file"] == ""
     assert selected["overlays"][0]["sfx_file"] == "laugh.mp3"
-    assert selected["overlays"][1]["search_meme_query"] == "surprised cat"
     assert selected["overlays"][1]["sfx_file"] == ""
     assert selected["music_file"] == ""
     assert plan["overlays"][0]["meme_file"] == "meme.mp4"
@@ -570,7 +503,7 @@ def test_manual_meme_placement_maps_clip_time_and_checks_cuts(qt_app, tmp_path, 
     selected = dialog.selected_plan()
     assert selected["overlays"][1] == {
         "time": 5.5, "timeline_time": 2.5, "duration": 1.0, "position": "top_left",
-        "meme_file": "reaction.gif", "search_meme_query": "", "sfx_file": "",
+        "meme_file": "reaction.gif", "sfx_file": "",
     }
     assert len(plan["overlays"]) == 1
     placement.time.setValue(1.5)
@@ -708,14 +641,14 @@ def test_manual_meme_mode_requests_review_and_renders_user_choice(tmp_path, monk
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
         "mode": "normal", "preview_plan": False, "manual_memes": True,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     def review(title, plan, transcript):
         assert transcript == "2.20 s — bonjour"
         plan["overlays"].append({"time": 5.5, "duration": 1, "position": "top_left",
-                                 "meme_file": "reaction.gif", "search_meme_query": "", "sfx_file": ""})
+                                 "meme_file": "reaction.gif", "sfx_file": ""})
         worker.submit_preview(plan)
     worker.plan_preview.connect(review)
     finished = []
@@ -854,14 +787,14 @@ def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkey
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
-        "mode": "normal", "preview_plan": True, "background_music": True,
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
+        "mode": "normal", "manual_memes": True, "background_music": True,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     def review(title, plan, transcript):
-        assert transcript == "bonjour"
-        dialog = desktop_app.PlanPreviewDialog(title, plan, transcript)
-        dialog.choices[0][0].setChecked(False)
+        assert transcript == "0.00 s — bonjour"
+        dialog = desktop_app.PlanPreviewDialog(title, plan, transcript, manual_memes=True)
+        dialog.choices[0][1].setChecked(False)
         worker.submit_preview(dialog.selected_plan())
         dialog.close()
     worker.plan_preview.connect(review)
@@ -869,17 +802,17 @@ def test_worker_uses_the_reviewed_plan_before_rendering(qt_app, tmp_path, monkey
     worker.finished.connect(lambda ok, message: finished.append((ok, message)))
     worker.run()
     assert finished == [(True, "Terminé !")]
-    assert rendered[0][2]["overlays"][0]["meme_file"] == ""
+    assert rendered[0][2]["overlays"][0]["sfx_file"] == ""
     assert rendered[0][2]["music_file"] == "serious.mp3"
     saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
-    assert saved["overlays"][0]["meme_file"] == ""
+    assert saved["overlays"][0]["sfx_file"] == ""
 
 
 @pytest.mark.parametrize("disable_memes", [False, True])
 def test_worker_meme_option_applies_to_preview_and_render(tmp_path, monkeypatch, disable_memes):
     client = _fake_llm({"clip_tone": "neutral", "overlays": [
-        {"time": 0, "meme_file": "local.mp4", "search_meme_query": "", "sfx_file": "sound.mp3"},
-        {"time": 0.5, "meme_file": "", "search_meme_query": "surprised cat", "sfx_file": ""},
+        {"time": 0, "meme_file": "local.mp4", "sfx_file": "sound.mp3"},
+        {"time": 0.5, "meme_file": "local.mp4", "sfx_file": ""},
     ]})
     monkeypatch.setattr(desktop_app, "create_client", lambda *args: client)
     monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
@@ -896,26 +829,22 @@ def test_worker_meme_option_applies_to_preview_and_render(tmp_path, monkeypatch,
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
-        "mode": "normal", "preview_plan": True, "disable_memes": disable_memes,
-        "manual_memes": disable_memes,
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
+        "mode": "normal", "disable_memes": disable_memes,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     previews = []
-    def review(title, plan, transcript):
-        previews.append(json.loads(json.dumps(plan)))
-        worker.submit_preview(plan)
-    worker.plan_preview.connect(review)
+    worker.plan_preview.connect(lambda *args: previews.append(args))
     finished = []
     worker.finished.connect(lambda ok, message: finished.append((ok, message)))
     worker.run()
 
     assert finished == [(True, "Terminé !")]
+    assert previews == []
     saved = json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))
-    for plan in (previews[0], saved, rendered[0][2]):
+    for plan in (saved, rendered[0][2]):
         assert plan["overlays"][0]["meme_file"] == ("" if disable_memes else "local.mp4")
-        assert disable_memes or plan["overlays"][1]["search_meme_query"] == "surprised cat"
-        assert len(plan["overlays"]) == (1 if disable_memes else 2)
+        assert len(plan["overlays"]) == 1
         assert plan["overlays"][0]["sfx_file"] == "sound.mp3"
     messages = client.chat.completions.create.call_args.kwargs["messages"]
     payload = json.loads(messages[1]["content"])
@@ -968,7 +897,7 @@ def test_preview_coordinates_worker_thread_and_dialog(window, tmp_path, monkeypa
 
 
 def test_new_options_are_disabled_by_default(window):
-    assert not window.preview_plan.isChecked()
+    assert not hasattr(window, "preview_plan")
     assert not window.disable_memes.isChecked()
     assert not window.background_music.isChecked()
 
@@ -1039,21 +968,19 @@ def test_worker_applies_chosen_media_before_review_and_render(tmp_path, monkeypa
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
-        "mode": "normal", "preview_plan": True, "background_music": True,
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
+        "mode": "normal", "background_music": True,
         "selected_memes": ["allowed.gif"], "selected_music": "track.mp3",
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     previews = []
-    def review(title, plan, transcript):
-        previews.append(json.loads(json.dumps(plan)))
-        worker.submit_preview(plan)
-    worker.plan_preview.connect(review)
+    worker.plan_preview.connect(lambda *args: previews.append(args))
     finished = []
     worker.finished.connect(lambda ok, message: finished.append((ok, message)))
     worker.run()
     assert finished == [(True, "Terminé !")]
-    for plan in (previews[0], rendered[0][2],
+    assert previews == []
+    for plan in (rendered[0][2],
                  json.loads((tmp_path / "clip_01_plan.json").read_text(encoding="utf-8"))):
         assert plan["music_file"] == "track.mp3"
         assert [overlay["meme_file"] for overlay in plan["overlays"]] == ["allowed.gif"]
@@ -1081,7 +1008,7 @@ def test_llm_background_music_is_optional_and_must_match_tone(tmp_path, monkeypa
 
 def test_llm_plan_cannot_reference_media_outside_the_asset_inventories():
     plan = {"clip_tone": "neutral", "cuts_to_keep": [{"start": 0, "end": 10}], "overlays": [{
-        "time": 1, "duration": 2, "meme_file": "../outside.mp4", "search_meme_query": "",
+        "time": 1, "duration": 2, "meme_file": "../outside.mp4",
         "sfx_file": "../outside.wav",
     }]}
     assets = {"available_memes": ["allowed.mp4"], "available_sfx": ["allowed.wav"]}
@@ -1324,6 +1251,10 @@ def test_requested_clip_count_reaches_the_prompt_and_the_fallback(tmp_path, monk
     assert "vidéos" not in client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
     words = [{"word": "mot", "start": float(t), "end": t + 0.5} for t in range(0, 900, 2)]
     assert len(pipeline.ensure_minimum_clips([], words, [], 900.0, 7)) == 7
+    clips = pipeline.ensure_minimum_clips([], words, [], 900.0, desktop_app.MAX_CLIP_COUNT)
+    assert len(clips) == 20 and len({c["clip_id"] for c in clips}) == 20
+    spans = sorted((c["start_time"], c["end_time"]) for c in clips)
+    assert all(end <= next_start for (_, end), (next_start, _) in zip(spans, spans[1:]))
 
 
 def test_agent_1_assigns_local_clip_ids_before_saving(tmp_path, monkeypatch):
@@ -1381,8 +1312,49 @@ def test_render_normalizes_voice_to_platform_loudness(tmp_path, monkeypatch):
     summary = report[report.rindex("Summary:"):]
     loudness = float(re.search(r"I:\s+(-?\d+\.\d+) LUFS", summary).group(1))
     true_peak = float(re.search(r"Peak:\s+(-?\d+\.\d+) dBFS", summary).group(1))
-    assert -16.5 <= loudness <= -12.5
-    assert true_peak <= -0.5
+    assert -15 <= loudness <= -13
+    assert true_peak <= -1.0
+
+
+def _loudness_report(ffmpeg, path, start=None, duration=None):
+    trim = ["-ss", str(start), "-t", str(duration)] if start is not None else []
+    report = subprocess.run([ffmpeg, "-hide_banner", *trim, "-i", str(path), "-af", "ebur128=peak=true",
+                             "-f", "null", "-"], capture_output=True, text=True).stderr
+    summary = report[report.rindex("Summary:"):]
+    return (float(re.search(r"I:\s+(-?\d+\.\d+) LUFS", summary).group(1)),
+            float(re.search(r"Peak:\s+(-?\d+\.\d+) dBFS", summary).group(1)))
+
+
+def test_loud_meme_sound_stays_under_the_voice_and_final_level_hits_target(tmp_path, monkeypatch):
+    ffmpeg = _ffmpeg_path()
+    if not ffmpeg:
+        pytest.skip("FFmpeg indisponible")
+    monkeypatch.setattr(pipeline, "FFMPEG", ffmpeg)
+    monkeypatch.setattr(pipeline, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(pipeline, "SFX_DIR", tmp_path)
+    video = tmp_path / "quiet.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5",
+        "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=44100", "-af", "volume=-30dB", "-t", "10",
+        "-c:v", "libx264", "-c:a", "aac", str(video),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    # Son de mème saturé, comme les bruitages générés trop forts de la bibliothèque
+    subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=1:duration=2",
+                    "-af", "volume=6dB", str(tmp_path / "loud.wav")],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    output = tmp_path / "out.mp4"
+    pipeline.render_clip_with_ffmpeg(
+        video, {"clip_id": "c", "start_time": 0, "end_time": 10},
+        {"cuts_to_keep": [{"start": 0, "end": 10}],
+         "overlays": [{"time": 5, "duration": 2, "meme_file": "", "sfx_file": "loud.wav"}]},
+        [], output, mode="normal")
+
+    loudness, true_peak = _loudness_report(ffmpeg, output)
+    voice_only, _ = _loudness_report(ffmpeg, output, 1, 3)
+    with_sfx, _ = _loudness_report(ffmpeg, output, 5, 2)
+    assert -15 <= loudness <= -13
+    assert true_peak <= -1.0
+    assert with_sfx - voice_only <= 3
 
 
 def test_camera_preview_draws_the_zone_on_a_real_video_frame(qt_app, tmp_path):
@@ -1553,7 +1525,7 @@ def test_normal_worker_does_not_require_camera(tmp_path, monkeypatch, style):
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args, **kwargs: rendered.append(kwargs))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
         "mode": "normal", "enhancement": style, "auto_cam": True, "provider": "Groq", "llm_key": "test-key",
-        "giphy_key": "", "model": "test", "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
+        "model": "test", "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
     finished = []
     worker.finished.connect(lambda ok, message: finished.append((ok, message)))
@@ -1588,7 +1560,7 @@ def test_worker_uses_synchronized_game_events_and_keeps_fight(tmp_path, monkeypa
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.webm", None, {
-        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test",
+        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "model": "test",
         "cam_w": 330, "cam_h": 280, "cam_x": 1320, "cam_y": 800,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
         "lol_events_path": str(events_path), "lol_video_start": 238, "lol_visual": False,
@@ -1628,7 +1600,7 @@ def test_gaming_action_keeps_available_minute_in_render(tmp_path, monkeypatch, a
     rendered = []
     monkeypatch.setattr(pipeline, "render_clip_with_ffmpeg", lambda *args: rendered.append(args))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test",
+        "mode": "gaming", "provider": "Groq", "llm_key": "test-key", "model": "test",
         "cam_w": 330, "cam_h": 280, "cam_x": 1320, "cam_y": 800,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
@@ -1821,7 +1793,7 @@ def test_settings_migrate_old_key_and_respect_remember(qt_app, tmp_path, monkeyp
         assert restored.llm_key.text() == "old-key"
         restored.close()
     else:
-        assert "llm_keys" not in saved[0] and "giphy_key" not in saved[0]
+        assert "llm_keys" not in saved[0]
     win.thread = None
     win.worker = None
     win.close()
@@ -1841,7 +1813,7 @@ def test_rate_limit_is_reported_without_switching_providers(tmp_path, monkeypatc
     monkeypatch.setattr(pipeline, "transcribe_video", lambda *args: [])
     monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 1.0)
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
         "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
@@ -1932,7 +1904,7 @@ def test_worker_reports_ai_clip_outside_source_before_editing(tmp_path, monkeypa
     monkeypatch.setattr(llm_providers, "OpenAI", lambda **kwargs: OpenAI(
         **kwargs, http_client=httpx.Client(transport=httpx.MockTransport(handle))))
     worker = desktop_app.Worker(tmp_path / "video.mp4", None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "", "model": "test-model",
+        "provider": "Groq", "llm_key": "test-key", "model": "test-model",
         "cam_w": 360, "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,
     })
@@ -2018,7 +1990,7 @@ def test_worker_renders_video_with_mocked_llm(tmp_path, monkeypatch, target, siz
         {"word": "bonjour", "start": 0, "end": 0.5}
     ])
     worker = desktop_app.Worker(video, None, {
-        "provider": "Groq", "llm_key": "test-key", "giphy_key": "",
+        "provider": "Groq", "llm_key": "test-key", 
         "model": llm_providers.PROVIDERS["Groq"]["models"][0], "cam_w": 360,
                 "cam_h": 270, "cam_x": 1540, "cam_y": 20,
         "whisper_size": "small", "device": "cpu", "cpu_threads": 1,

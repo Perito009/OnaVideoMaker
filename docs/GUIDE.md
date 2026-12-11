@@ -2,7 +2,6 @@
 
 ## 1. Préparer
 - **Clé LLM** : choisis un fournisseur et crée une clé auprès de [OpenAI](https://platform.openai.com/api-keys), [Groq](https://console.groq.com/keys), [Mistral AI](https://console.mistral.ai/), [Google Gemini](https://aistudio.google.com/apikey) ou [DeepSeek](https://platform.deepseek.com/api_keys). Chaque fournisseur possède ses propres quotas et tarifs.
-- **Clé Giphy** (optionnelle) : https://developers.giphy.com/ – permet de télécharger des mèmes manquants.
 - Pour les mèmes et la musique, utilise les boutons d'ajout dans **Mode de montage** : l'application copie les fichiers pour toi. Les bruitages peuvent être ajoutés via **Ouvrir le dossier des mèmes / SFX**.
 - L'installateur ne contient pas de mèmes, bruitages ou musiques personnels : ajoute les tiens si nécessaire.
 - Chat Twitch : exporte-le en JSON (ex. TwitchDownloader) avec le **même nom** que la VOD (`ma_vod.mp4` → `ma_vod.json`) pour qu'il soit détecté automatiquement.
@@ -13,7 +12,7 @@
 | Réglage | Rôle |
 |---|---|
 | Fournisseur LLM | OpenAI, Groq, Mistral AI, Google Gemini ou DeepSeek ; aucun changement automatique de fournisseur. |
-| Clé API LLM / Giphy | Utilise la clé du fournisseur choisi. « Mémoriser » les enregistre en clair sur ce PC. Les clés LLM sont séparées par fournisseur. |
+| Clé API LLM | Utilise la clé du fournisseur choisi. « Mémoriser » les enregistre en clair sur ce PC. Les clés LLM sont séparées par fournisseur. |
 | Modèle LLM | Choisis un modèle proposé ou saisis l'identifiant d'un modèle compatible avec Chat Completions et le mode JSON. La disponibilité et la taille de contexte dépendent du fournisseur. |
 | Whisper | `small` rapide, `medium` équilibré, `large-v3` précis. |
 | Matériel | `auto` (GPU NVIDIA si possible, sinon CPU). |
@@ -30,14 +29,11 @@
 
 ![Traitement](img/02-traitement.png)
 
-Pour examiner chaque plan avant son rendu, active **Vérifier chaque plan avant le rendu**.
-Le studio affiche l'aperçu du clip et sa timeline. Utilise **Lire** ou clique sur la
-timeline pour naviguer dans les segments conservés. Décoche les mèmes, sons ou la
-musique à retirer ; tu peux déplacer un mème de l'IA sur l'aperçu ou sur la piste
-**MÈMES**. Annuler arrête le montage en cours.
-
 Pour un contrôle manuel, active **Choisir et placer mes mèmes pour chaque clip**.
-Avant chaque rendu, clique sur **Ajouter un mème à ce clip**, sélectionne un fichier
+Avant chaque rendu, le studio affiche l'aperçu du clip et sa timeline. Utilise **Lire**
+ou clique sur la timeline pour naviguer dans les segments conservés. Décoche les sons
+ou la musique à retirer. Annuler arrête le montage en cours.
+Clique sur **Ajouter un mème à ce clip**, sélectionne un fichier
 ou importe-le. Fais glisser le mème sur l'image pour le placer, et sa barre sur la
 timeline pour choisir le moment. Glisse le bord droit de sa barre pour changer sa durée.
 Tu peux aussi utiliser les champs de réglage, ajouter plusieurs mèmes ou n'en ajouter

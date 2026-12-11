@@ -37,7 +37,7 @@ import lol_events  # noqa: E402
 from llm_providers import PROVIDERS, RETIRED_MODELS, chat_completion, create_client  # noqa: E402
 
 APP_NAME = "OnaVideoMaker"
-MAX_CLIP_COUNT = 10
+MAX_CLIP_COUNT = 20
 APP_VERSION = "1.4.0"
 LOW_VIRAL_SCORE_THRESHOLD = 7.0
 LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/releases/latest"
@@ -855,7 +855,7 @@ class SoundPlacement(QGroupBox):
         time = min(self.time.value(), max(0.0, self.total - 0.3))
         _, source_time = _preview_source_time(cuts, time)
         return {"time": source_time, "timeline_time": time, "duration": 0.5, "position": "bottom_right",
-                "meme_file": "", "search_meme_query": "", "sfx_file": name}
+                "meme_file": "", "sfx_file": name}
 
 
 def _fill_sound_combo(combo: QComboBox, selected: str = "") -> None:
@@ -945,7 +945,7 @@ class MemePlacement(QGroupBox):
         _, source_time = _preview_source_time(self.cuts, time)
         result = {"time": source_time, "timeline_time": time, "duration": duration,
                   "position": self.position.currentData(), "meme_file": name,
-                  "search_meme_query": "", "sfx_file": self.sound.currentData() or "" if self.sound else ""}
+                  "sfx_file": self.sound.currentData() or "" if self.sound else ""}
         if self.position_xy is not None:
             result["position_xy"] = dict(self.position_xy)
         return result
@@ -1027,7 +1027,7 @@ class PlanPreviewDialog(QDialog):
         overlays_layout = QVBoxLayout(overlays_box)
         self.choices = []
         for overlay in plan.get("overlays", []):
-            name = overlay.get("meme_file") or overlay.get("search_meme_query")
+            name = overlay.get("meme_file")
             sound = overlay.get("sfx_file")
             meme_check = QCheckBox(f"{overlay.get('time', 0)} s — Mème : {name}") if name else None
             sfx_check = QCheckBox(f"{overlay.get('time', 0)} s — Son : {sound}") if sound else None
@@ -1225,7 +1225,7 @@ class PlanPreviewDialog(QDialog):
                 else mapped[0][1] - mapped[0][0])
             auto_items.append((index, final_start, duration))
             if final_start <= self.playhead < final_start + duration:
-                layers.append({"key": index, "name": overlay.get("meme_file") or overlay.get("search_meme_query", ""),
+                layers.append({"key": index, "name": overlay.get("meme_file", ""),
                                "preset": overlay.get("position", "bottom_right"),
                                "position_xy": self.auto_positions.get(index, overlay.get("position_xy"))})
         for placement in self.placements:
@@ -1370,7 +1370,6 @@ class PlanPreviewDialog(QDialog):
             selected = dict(overlay)
             if meme_check and not meme_check.isChecked():
                 selected["meme_file"] = ""
-                selected["search_meme_query"] = ""
             if sfx_check and not sfx_check.isChecked():
                 selected["sfx_file"] = ""
             if index in self.auto_positions:
@@ -1383,7 +1382,6 @@ class PlanPreviewDialog(QDialog):
                 _, moved["time"] = _preview_source_time(self.cuts, moved["timeline_time"])
                 moved_memes.append(moved)
                 selected["meme_file"] = ""
-                selected["search_meme_query"] = ""
             plan["overlays"].append(selected)
         if self.music_check and not self.music_check.isChecked():
             plan["music_file"] = ""
@@ -1471,7 +1469,6 @@ class Worker(QObject):
         try:
             cfg = self.cfg
             llm_client = create_client(cfg["provider"], cfg["llm_key"])
-            pipeline.GIPHY_API_KEY = cfg["giphy_key"]
             pipeline.ENHANCEMENT_PRESET = cfg.get("enhancement", "")
             gaming = cfg.get("mode", "gaming") == "gaming"
             continuous_gameplay = not gaming and pipeline.ENHANCEMENT_PRESET == "gaming"
@@ -1585,7 +1582,7 @@ class Worker(QObject):
                 )
 
             self.log.emit(f"Étape 4/4 : montage de {len(clips)} clip(s)")
-            used_assets = {"memes": set(), "sfx": set(), "queries": set()}
+            used_assets = {"memes": set(), "sfx": set(), "history": pipeline.load_asset_usage()}
             for i, clip in enumerate(clips):
                 self._check()
                 clip_id = clip.get("clip_id", f"clip_{i + 1:02d}")
@@ -1635,24 +1632,17 @@ class Worker(QObject):
                 removed = pipeline.prune_invisible_overlays(plan, float(clip["end_time"]) - float(clip["start_time"]))
                 if removed:
                     self.log.emit(f"{removed} mème(s) invisible(s) au rendu retiré(s) du plan.")
-                if cfg.get("preview_plan", False) or manual_memes:
+                if manual_memes:
                     self._preview_clip = dict(clip)
-                    if manual_memes:
-                        cuts = plan.get("cuts_to_keep")
-                        pipeline.validate_cut_times(cuts, float(clip["end_time"]) - float(clip["start_time"]))
-                        lines = []
-                        for word in words:
-                            intervals = pipeline._map_interval_to_cuts(
-                                float(word["start"]) - float(clip["start_time"]),
-                                float(word["end"]) - float(clip["start_time"]), cuts)
-                            lines.extend(f"{start:.2f} s — {word['word'].strip()}" for start, _ in intervals)
-                        transcript = "\n".join(lines)
-                    else:
-                        transcript = " ".join(
-                            word["word"].strip() for word in words
-                            if word["end"] >= clip["start_time"] and word["start"] <= clip["end_time"]
-                        )
-                    plan = self._review_plan(title, plan, transcript)
+                    cuts = plan.get("cuts_to_keep")
+                    pipeline.validate_cut_times(cuts, float(clip["end_time"]) - float(clip["start_time"]))
+                    lines = []
+                    for word in words:
+                        intervals = pipeline._map_interval_to_cuts(
+                            float(word["start"]) - float(clip["start_time"]),
+                            float(word["end"]) - float(clip["start_time"]), cuts)
+                        lines.extend(f"{start:.2f} s — {word['word'].strip()}" for start, _ in intervals)
+                    plan = self._review_plan(title, plan, "\n".join(lines))
                 (pipeline.WORK_DIR / f"{clip_id}_plan.json").write_text(
                     json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
                 safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in title)[:40]
@@ -1665,6 +1655,7 @@ class Worker(QObject):
                     pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, gameplay_layout=True)
                 else:
                     pipeline.render_clip_with_ffmpeg(self.video, clip, plan, words, out, mode="normal")
+                pipeline.record_asset_usage(plan)
                 for overlay in plan.get("overlays", []):
                     if overlay.get("meme_file"):
                         used_assets["memes"].add(overlay["meme_file"])
@@ -1745,9 +1736,6 @@ class MainWindow(QMainWindow):
         self.llm_key = QLineEdit(self._key_for_provider(self._provider))
         self.llm_key.setEchoMode(QLineEdit.Password)
         self.llm_key.setPlaceholderText("Colle ta clé API ici…")
-        self.giphy_key = QLineEdit(_unprotect(self.settings.get("giphy_key", os.getenv("GIPHY_API_KEY", ""))))
-        self.giphy_key.setEchoMode(QLineEdit.Password)
-        self.giphy_key.setPlaceholderText("Optionnel — pour les GIFs…")
         self.remember = QCheckBox("Mémoriser les clés sur ce PC")
         self.remember.setChecked(self.settings.get("remember", False))
         self.model = QComboBox()
@@ -1768,7 +1756,6 @@ class MainWindow(QMainWindow):
         self.cpu_threads.setToolTip("Nombre de cœurs utilisés pour la transcription CPU.")
         form.addRow("Fournisseur LLM", self.provider)
         form.addRow("Clé API LLM *", self.llm_key)
-        form.addRow("Clé Giphy", self.giphy_key)
         form.addRow("", self.remember)
         form.addRow("Modèle LLM", self.model)
 
@@ -1802,10 +1789,6 @@ class MainWindow(QMainWindow):
             "Nombre minimal de vidéos que l'IA doit créer à partir de la source. "
             "Plus il est élevé, plus le montage est long.")
         mode_form.addRow("Nombre de vidéos", self.clip_count)
-        self.preview_plan = QCheckBox("Vérifier chaque plan avant le rendu")
-        self.preview_plan.setChecked(bool(self.settings.get("preview_plan", False)))
-        self.preview_plan.setToolTip("Ouvre le studio vidéo pour vérifier les coupes et ajuster ou retirer les effets.")
-        mode_form.addRow("", self.preview_plan)
         self.disable_memes = QCheckBox("Sans mèmes")
         self.disable_memes.setChecked(bool(self.settings.get("disable_memes", False)))
         self.disable_memes.setToolTip("Désactive les mèmes locaux et les recherches en ligne, sans désactiver les bruitages.")
@@ -2435,7 +2418,6 @@ class MainWindow(QMainWindow):
         cfg = {
             "mode": self.mode.currentData(),
             "enhancement": self.enhancement.currentData() or "",
-            "preview_plan": self.preview_plan.isChecked(),
             "disable_memes": self.disable_memes.isChecked(),
             "disable_sfx": self.disable_sfx.isChecked(),
             "manual_memes": self.manual_memes.isChecked(),
@@ -2447,7 +2429,6 @@ class MainWindow(QMainWindow):
             "lol_visual": self.lol_visual.isChecked(),
             "provider": self._provider,
             "llm_key": self.llm_key.text().strip(),
-            "giphy_key": self.giphy_key.text().strip(),
             "model": self.model.currentText().strip(),
             "device": self.device.currentText(),
             "whisper_size": self.whisper.currentText(),
@@ -2458,12 +2439,11 @@ class MainWindow(QMainWindow):
             **{k: sb.value() for k, sb in self.cam.items()},
             **{k: sb.value() for k, sb in self.game.items()},
         }
-        keep = {k: v for k, v in cfg.items() if k not in ("llm_key", "giphy_key")}
+        keep = {k: v for k, v in cfg.items() if k != "llm_key"}
         keep["remember"] = self.remember.isChecked()
         if self.remember.isChecked():
             self._llm_keys[self._provider] = cfg["llm_key"]
             keep["llm_keys"] = {name: _protect(key) for name, key in self._llm_keys.items()}
-            keep["giphy_key"] = _protect(cfg["giphy_key"])
         save_settings(keep)
 
         self.logs.clear()

@@ -119,7 +119,6 @@ def test_crossfade_integration():
                 "time": 2.5,
                 "duration": 1.0,
                 "meme_file": "example_meme.mp4",
-                "search_meme_query": "",
                 "sfx_file": "vine_boom.mp3",
                 "position": "bottom_right"
             }

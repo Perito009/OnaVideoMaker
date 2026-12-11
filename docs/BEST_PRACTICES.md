@@ -95,7 +95,6 @@ assets/
 # .env.production
 DEBUG=false
 LOG_LEVEL=INFO
-GIPHY_API_KEY=your_key
 OPENAI_API_KEY=your_key
 
 # Optionnel

@@ -73,7 +73,6 @@ try:
     # Verifier que pipeline a les reglages attendus
     assert hasattr(pipeline, 'WORK_DIR'), "WORK_DIR non defini"
     assert hasattr(pipeline, 'OUTPUT_DIR'), "OUTPUT_DIR non defini"
-    assert hasattr(pipeline, 'GIPHY_API_KEY'), "GIPHY_API_KEY non defini"
 
     print(f"      Repertoires: {pipeline.WORK_DIR.name}, {pipeline.OUTPUT_DIR.name}")
     print("[OK] Configuration valide")

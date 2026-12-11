@@ -52,8 +52,8 @@ Voir [README.md](../README.md) pour plus de détails.
 
 ### Générer des mèmes
 1. Ajoutez vos mèmes dans `assets/memes/`
-2. Configurez Giphy (optionnel)
-3. L'Agent 2 en génère automatiquement
+2. Donnez-leur des noms explicites (ou un `descriptions.json`)
+3. L'Agent 2 les place automatiquement, en alternant les fichiers d'un clip à l'autre
 
 ### Ajuster la caméra
 1. Modifiez largeur/hauteur/X/Y
