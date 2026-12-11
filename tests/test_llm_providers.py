@@ -1238,6 +1238,7 @@ def test_whisper_uses_batched_pipeline_with_fast_options(monkeypatch):
     assert words == [{"word": "salut", "start": 0.12, "end": 0.46}]
     assert calls["model"] is model
     assert calls["kwargs"]["batch_size"] == 8 and calls["kwargs"]["beam_size"] == 1
+    assert calls["kwargs"]["without_timestamps"] is False
 
 
 def test_whisper_falls_back_to_standard_mode_with_vad(monkeypatch):

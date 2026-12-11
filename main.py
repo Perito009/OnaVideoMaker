@@ -549,7 +549,7 @@ def _transcribe_words(model: WhisperModel, video_path: Path, on_gpu: bool) -> li
     if BatchedInferencePipeline is not None:
         try:
             segments, _ = BatchedInferencePipeline(model).transcribe(
-                str(video_path), batch_size=16 if on_gpu else 8, **options)
+                str(video_path), batch_size=16 if on_gpu else 8, without_timestamps=False, **options)
             return _collect_words(segments)
         except Exception as exc:
             print(f"[Whisper] Mode par lots indisponible ({exc}), passage en mode standard...")
@@ -1421,7 +1421,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,300,1
+Style: Default,Arial,68,&H00FFFFFF,&H004DD8FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,2,100,100,300,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1462,8 +1462,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if i + group_size < len(relevant):
             end = min(end, relevant[i + group_size]["start"])
         e_t = format_ass_time(end)
-        text = _join_subtitle_words([g["word"] for g in group]).replace("\n", " ")
-        text = text.replace("\\", "").replace("{", "").replace("}", "")
+        karaoke_parts = []
+        merged_group = []
+        for g in group:
+            word = str(g["word"]).strip()
+            if not word:
+                continue
+            word = word.replace("\\", "").replace("{", "").replace("}", "")
+            if word.startswith(("'", "’")) and merged_group:
+                merged_group[-1]["word"] += word
+                merged_group[-1]["end"] = g["end"]
+            else:
+                merged_group.append({"word": word, "start": g["start"], "end": g["end"]})
+        for index, g in enumerate(merged_group):
+            duration_cs = max(1, int(round((g["end"] - g["start"]) * 100)))
+            if index:
+                karaoke_parts.append(" ")
+            karaoke_parts.append("{\\k" + str(duration_cs) + "}" + g["word"])
+        text = "".join(karaoke_parts)
 
         events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{anim_tags}{text}")
         i += group_size

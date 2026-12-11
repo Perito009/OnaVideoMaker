@@ -220,7 +220,9 @@ def test_subtitles_keep_simultaneous_words_visible(tmp_path):
     events = [line for line in path.read_text(encoding="utf-8").splitlines()
               if line.startswith("Dialogue:")]
     assert len(events) == 1
-    assert "un deux trois quatre" in events[0]
+    for word in ("un", "deux", "trois", "quatre"):
+        assert word in events[0]
+    assert r"{\k" in events[0]
 
 
 def test_ass_time_rolls_over_at_minute_and_hour():
