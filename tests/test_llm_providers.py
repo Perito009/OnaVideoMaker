@@ -920,6 +920,40 @@ def test_meme_library_imports_without_overwriting_and_keeps_selection(qt_app, tm
     dialog.close()
 
 
+def test_tutorial_shows_on_startup_until_user_opts_out(qt_app, tmp_path, monkeypatch):
+    settings = tmp_path / "settings.json"
+    monkeypatch.setattr(desktop_app, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(desktop_app.QTimer, "singleShot", lambda *args: None)
+    shown = []
+
+    def fake_exec(dialog):
+        shown.append((dialog.video, dialog.startup.isChecked()))
+        dialog.startup.setChecked(False)
+        dialog.done(0)
+        return 0
+
+    monkeypatch.setattr(desktop_app.TutorialDialog, "exec", fake_exec)
+    window = desktop_app.MainWindow()
+    window.show_tutorial_on_startup()
+    window.show_tutorial_on_startup()
+    assert shown == [(desktop_app.TUTORIAL_VIDEO, True)]
+    assert desktop_app.load_settings()["hide_tutorial"] is True
+    window.close()
+
+
+def test_tutorial_video_is_shipped_and_plays_in_dialog(qt_app):
+    assert desktop_app.TUTORIAL_VIDEO.is_file()
+    if desktop_app.QMediaPlayer is None:
+        pytest.skip("Qt Multimedia unavailable")
+    dialog = desktop_app.TutorialDialog(desktop_app.TUTORIAL_VIDEO, True)
+    deadline = time.monotonic() + 10
+    while dialog.canvas.frame.isNull() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.02)
+    assert not dialog.canvas.frame.isNull()
+    dialog.done(0)
+
+
 def test_music_import_selection_and_missing_saved_track(qt_app, tmp_path, monkeypatch):
     library = tmp_path / "music"
     library.mkdir()

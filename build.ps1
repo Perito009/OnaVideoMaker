@@ -64,6 +64,8 @@ if ($LASTEXITCODE -ne 0) { throw "Cannot inspect the selected Python environment
 $icon = Join-Path $PSScriptRoot "assets\icon.ico"
 $faceModel = Join-Path $PSScriptRoot "assets\models\face_detection_yunet_2023mar.onnx"
 $ocrScript = Join-Path $PSScriptRoot "lol_ocr.ps1"
+$tutorialVideo = Join-Path $PSScriptRoot "docs\video\OnaVideoMaker-Tutoriel-FR.mp4"
+if (-not (Test-Path -LiteralPath $tutorialVideo -PathType Leaf)) { throw "Tutorial video is missing: $tutorialVideo" }
 $versionFile = Join-Path $PSScriptRoot "version_info.txt"
 $entryPoint = Join-Path $PSScriptRoot "desktop_app.py"
 $ffiArgs = @()
@@ -83,6 +85,7 @@ foreach ($f in (Get-ChildItem (Join-Path $basePrefix "Library\bin") -File -Error
     --add-data "$icon;assets" `
     --add-data "$faceModel;assets\models" `
     --add-data "$ocrScript;." `
+    --add-data "$tutorialVideo;docs\video" `
     $entryPoint
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit code $LASTEXITCODE)." }
 if (-not (Test-Path -LiteralPath (Join-Path $appDir "OnaVideoMaker.exe"))) {
@@ -101,6 +104,9 @@ foreach ($relative in $multimediaFiles) {
 }
 
 $assetRoot = Join-Path $appDir "_internal\assets"
+if (-not (Test-Path -LiteralPath (Join-Path $appDir "_internal\docs\video\OnaVideoMaker-Tutoriel-FR.mp4") -PathType Leaf)) {
+    throw "Packaged tutorial video is missing."
+}
 if (-not (Test-Path -LiteralPath $assetRoot)) { throw "Packaged assets directory is missing." }
 $allowedAssets = @("icon.ico", "models\face_detection_yunet_2023mar.onnx")
 $prefix = $assetRoot.TrimEnd('\') + '\'

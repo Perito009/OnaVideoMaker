@@ -9,6 +9,14 @@ Lien de telechargement windows : [Télécharger](https://github.com/Perito009/On
 
 L'installateur Windows inclut Qt Multimedia pour l'aperçu vidéo : aucune
 installation séparée de ce module n'est nécessaire.
+
+### 🎥 Tutoriel vidéo (1 min 30)
+
+[▶ Regarder le tutoriel : comment fonctionne OnaVideoMaker](docs/video/OnaVideoMaker-Tutoriel-FR.mp4)
+
+Le tutoriel s'ouvre automatiquement au premier lancement de l'application. Tu
+peux le revoir à tout moment avec le bouton **▶ Tutoriel** en haut de la fenêtre.
+
 ---
 
 ## ✨ Fonctionnalités Principales
@@ -150,6 +158,9 @@ Configurables dans l'interface gauche:
 5. **Lancez l'analyse** et laissez les agents travailler
 6. **Ouvrez** les clips montés depuis la liste ou le dossier de sortie
 
+Besoin d'une démo ? Clique sur **▶ Tutoriel** dans l'en-tête ou regarde
+[la vidéo du tutoriel](docs/video/OnaVideoMaker-Tutoriel-FR.mp4).
+
 ### Mode Desktop (GUI)
 ```bash
 python desktop_app.py
@@ -184,6 +195,7 @@ OnaVideoMaker/
 ├── input/                   # Fichiers d'entrée (VOD, etc.)
 ├── output/                  # Clips montés générés
 ├── docs/                    # Documentation additionnelle
+│   └── video/               # Tutoriel vidéo affiché dans l'application
 └── tests/                   # Tests unitaires
 ```
 

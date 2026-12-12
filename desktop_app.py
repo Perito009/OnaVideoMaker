@@ -44,6 +44,7 @@ LATEST_RELEASE_API = "https://api.github.com/repos/Perito009/OnaVideoMaker/relea
 LATEST_INSTALLER_URL = "https://github.com/Perito009/OnaVideoMaker/releases/latest/download/OnaVideoMaker-Setup.exe"
 SETTINGS_FILE = Path(os.getenv("APPDATA", Path.home())) / APP_NAME / "settings.json"
 LOG_FILE = SETTINGS_FILE.with_name("last_run.log")
+TUTORIAL_VIDEO = pipeline.RESOURCE_DIR / "docs" / "video" / "OnaVideoMaker-Tutoriel-FR.mp4"
 # Le worker émet 40 % une fois les moments choisis ; le reste de la barre correspond au rendu des clips
 RENDER_START_PERCENT = 40
 MEME_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".mkv", ".webm"}
@@ -1693,6 +1694,113 @@ class LiveEventWorker(QObject):
             self.finished.emit(False, f"Suivi LoL interrompu : {exc}")
 
 
+class TutorialCanvas(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.frame = QImage()
+        self.setMinimumSize(640, 360)
+        self.setAccessibleName("Vidéo du tutoriel OnaVideoMaker")
+
+    def set_frame(self, frame) -> None:
+        image = frame.toImage()
+        if not image.isNull():
+            self.frame = image
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#05070f"))
+        if not self.frame.isNull():
+            scaled = self.frame.size().scaled(self.size(), Qt.KeepAspectRatio)
+            x = (self.width() - scaled.width()) / 2
+            y = (self.height() - scaled.height()) / 2
+            painter.drawImage(QRectF(x, y, scaled.width(), scaled.height()), self.frame)
+        painter.end()
+
+
+class TutorialDialog(QDialog):
+    def __init__(self, video: Path, show_on_startup: bool, parent=None):
+        super().__init__(parent)
+        self.video = video
+        self.player = self.audio = None
+        self.setWindowTitle(f"{APP_NAME} — Tutoriel")
+        self.resize(900, 620)
+        layout = QVBoxLayout(self)
+        title = QLabel("Découvre OnaVideoMaker en 90 secondes")
+        title.setObjectName("progressTitle")
+        layout.addWidget(title)
+        self.canvas = TutorialCanvas()
+        layout.addWidget(self.canvas, 1)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.startup = QCheckBox("Afficher ce tutoriel au démarrage")
+        self.startup.setChecked(show_on_startup)
+        buttons = QHBoxLayout()
+        self.play_button = QPushButton("Pause")
+        self.play_button.clicked.connect(self._toggle)
+        external = QPushButton("Ouvrir dans le lecteur vidéo")
+        external.clicked.connect(self._open_external)
+        close = QPushButton("Fermer")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(self.startup, 1)
+        buttons.addWidget(self.play_button)
+        buttons.addWidget(external)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        if not video.is_file():
+            self.status.setText("Vidéo du tutoriel introuvable. Réinstalle OnaVideoMaker pour la récupérer.")
+            self.play_button.setEnabled(False)
+            external.setEnabled(False)
+        elif QMediaPlayer is None:
+            self.status.setText("Lecture intégrée indisponible : utilise « Ouvrir dans le lecteur vidéo ».")
+            self.play_button.setEnabled(False)
+        else:
+            self.player = QMediaPlayer(self)
+            self.audio = QAudioOutput(self)
+            self.sink = QVideoSink(self)
+            self.player.setAudioOutput(self.audio)
+            self.player.setVideoOutput(self.sink)
+            self.sink.videoFrameChanged.connect(self.canvas.set_frame)
+            self.player.mediaStatusChanged.connect(self._media_status)
+            self.player.errorOccurred.connect(self._media_error)
+            self.player.setSource(QUrl.fromLocalFile(str(video)))
+            self.player.play()
+
+    def _toggle(self) -> None:
+        if not self.player:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+            self.play_button.setText("Lire")
+        else:
+            self.player.play()
+            self.play_button.setText("Pause")
+
+    def _media_status(self, status) -> None:
+        if status == QMediaPlayer.EndOfMedia:
+            self.play_button.setText("Revoir")
+            self.player.setPosition(0)
+            self.player.pause()
+
+    def _media_error(self, error, message: str) -> None:
+        self.status.setText(f"Lecture impossible ({message or error}). Utilise « Ouvrir dans le lecteur vidéo ».")
+        self.play_button.setEnabled(False)
+
+    def _open_external(self) -> None:
+        if self.player:
+            self.player.pause()
+            self.play_button.setText("Lire")
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.video))):
+            QMessageBox.warning(self, APP_NAME, "Aucun lecteur vidéo n'a pu ouvrir le tutoriel.")
+
+    def done(self, result: int) -> None:
+        if self.player:
+            self.player.stop()
+        super().done(result)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -1713,7 +1821,7 @@ class MainWindow(QMainWindow):
         outer = QVBoxLayout(root)
         outer.setContentsMargins(24, 20, 24, 20)
         outer.setSpacing(18)
-        outer.addWidget(self._build_header())
+        outer.addWidget(self._build_header(self.show_tutorial))
         layout = QHBoxLayout()
         layout.setSpacing(20)
         outer.addLayout(layout, 1)
@@ -2039,7 +2147,7 @@ class MainWindow(QMainWindow):
         return form
 
     @staticmethod
-    def _build_header() -> QFrame:
+    def _build_header(on_tutorial) -> QFrame:
         header = QFrame()
         header.setObjectName("header")
         row = QHBoxLayout(header)
@@ -2059,10 +2167,28 @@ class MainWindow(QMainWindow):
         titles.addWidget(subtitle)
         pill = QLabel(f"v{APP_VERSION}")
         pill.setObjectName("versionPill")
+        tutorial = QPushButton("▶ Tutoriel")
+        tutorial.setToolTip("Revoir la vidéo qui explique le fonctionnement de l'application")
+        tutorial.clicked.connect(on_tutorial)
         row.addWidget(logo)
         row.addLayout(titles, 1)
+        row.addWidget(tutorial)
         row.addWidget(pill)
         return header
+
+    def show_tutorial(self) -> None:
+        dialog = TutorialDialog(TUTORIAL_VIDEO, not load_settings().get("hide_tutorial", False), self)
+        dialog.exec()
+        settings = load_settings()
+        settings["hide_tutorial"] = not dialog.startup.isChecked()
+        try:
+            save_settings(settings)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_NAME, f"Impossible d'enregistrer la préférence du tutoriel : {exc}")
+
+    def show_tutorial_on_startup(self) -> None:
+        if not load_settings().get("hide_tutorial", False):
+            self.show_tutorial()
 
     def _key_for_provider(self, provider: str) -> str:
         return self._llm_keys.get(provider, os.getenv(PROVIDERS[provider]["env_key"], ""))
@@ -2441,6 +2567,7 @@ class MainWindow(QMainWindow):
         }
         keep = {k: v for k, v in cfg.items() if k != "llm_key"}
         keep["remember"] = self.remember.isChecked()
+        keep["hide_tutorial"] = load_settings().get("hide_tutorial", False)
         if self.remember.isChecked():
             self._llm_keys[self._provider] = cfg["llm_key"]
             keep["llm_keys"] = {name: _protect(key) for name, key in self._llm_keys.items()}
@@ -2588,6 +2715,7 @@ def main() -> None:
     app.setWindowIcon(_app_icon())
     win = MainWindow()
     win.show()
+    QTimer.singleShot(300, win.show_tutorial_on_startup)
     sys.exit(app.exec())
 
 
