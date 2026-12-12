@@ -26,6 +26,8 @@ jobs:
         run: |
           $runtime = Join-Path $env:TEMP "requirements-runtime.txt"
           $development = Join-Path $env:TEMP "requirements-development.txt"
+          Copy-Item -LiteralPath requirements.txt -Destination $runtime -Force
+          Copy-Item -LiteralPath requirements-dev.txt -Destination $development -Force
           uv pip compile --quiet --universal --python-version 3.11 --generate-hashes --no-header --output-file $runtime requirements.in
           if ($LASTEXITCODE -ne 0) { throw "Runtime lock generation failed." }
           uv pip compile --quiet --universal --python-version 3.11 --generate-hashes --no-header --output-file $development requirements-dev.in
